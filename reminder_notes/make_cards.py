@@ -13,6 +13,7 @@ reminder email:
     08-market-cycle.png    the four-phase Wyckoff cycle, and the tool per phase
     09-fib-sizing.png      Fibonacci as a swing-line cross-check and dip ladder
     10-fib-trim.png        the way up: fib extension trim ladder, core kept
+    11-covered-calls.png   covered-call rules: delta, strike, expiry, rolls
 
     .venv/bin/python reminder_notes/make_cards.py
 
@@ -38,6 +39,7 @@ OUT_VIX = HERE / "07-vix-regime.png"
 OUT_CYCLE = HERE / "08-market-cycle.png"
 OUT_FIB = HERE / "09-fib-sizing.png"
 OUT_FIB_TRIM = HERE / "10-fib-trim.png"
+OUT_CC = HERE / "11-covered-calls.png"
 W, H = 1600, 1120
 
 BG = (13, 13, 16)
@@ -567,7 +569,65 @@ def fib_trim() -> Path:
     return OUT_FIB_TRIM
 
 
+def covered_calls() -> Path:
+    """Covered-call rules, agreed 2026-11-28 after a ChatGPT thread on 0.15
+    delta weeklies. The additions over that thread are the ones that cost
+    money when skipped: strike above the Fib trim level / old high / cost,
+    skip deep red days rather than just shrinking delta, and let shares go
+    on a gap instead of paying a big debit to roll.
+    """
+    w, h = 1600, 1040
+    img = Image.new("RGB", (w, h), BG)
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, 14, h], fill=VIOLET)
+
+    d.text((78, 76), "COVERED CALLS  —  THE RULES", font=font(62, True),
+           fill=VIOLET, anchor="lm")
+    d.text((78, 136),
+           "Stock gains first, premium second. The premium is a bonus.",
+           font=font(30), fill=WHITE, anchor="lm")
+    d.line([(78, 180), (w - 78, 180)], fill=LINE, width=2)
+
+    rows = [
+        ("WHICH SHARES", "Non-core only — the slice the trim ladder may sell.",
+         "Only shares you are HAPPY to sell at that strike. Core: never."),
+        ("WHEN", "After a green day / rally.  Deep red day = SKIP.",
+         "Never past EARNINGS.  Tiny premium or strike too low = skip the week."),
+        ("STRIKE", "Delta 0.15 max  (0.10-0.12 on a soft day).",
+         "ABOVE all of: cost basis · old high · next Fib TRIM level (1.272)."),
+        ("EXPIRY", "Stocks (NVDA · GOOG · TSLA):  7-14 days.",
+         "SPY:  14-30 days — weekly SPY premium is too thin to bother."),
+        ("MANAGE", "Close at 90% captured.  Just above strike near expiry:",
+         "roll up & out for a credit.  GAPPED far past: let them go."),
+    ]
+    y = 226
+    for label, line1, line2 in rows:
+        d.text((78, y), label, font=font(30, True), fill=VIOLET, anchor="lm")
+        d.text((424, y), line1, font=font(27), fill=WHITE, anchor="lm")
+        d.text((424, y + 38), line2, font=font(25), fill=MUTED, anchor="lm")
+        y += 112
+
+    d.rectangle([78, 800, w - 78, 960], outline=(90, 70, 20), width=3)
+    d.text((106, 836), "EXPECT", font=font(30, True), fill=AMBER, anchor="lm")
+    d.text((106, 878),
+           "0.15 delta weekly ≈ 8 weeks a year end in the money. Normal, "
+           "not failure.",
+           font=font(26), fill=WHITE, anchor="lm")
+    d.text((106, 916),
+           "Rolling a gap costs the move above the strike, not 'a little "
+           "premium'.",
+           font=font(26), fill=WHITE, anchor="lm")
+
+    d.text((78, 1000),
+           "Shares called away = your trim happened at a price you chose. "
+           "Re-enter via CSPs or the Fib dip ladder.",
+           font=font(24), fill=(196, 181, 253), anchor="lm")
+
+    img.save(OUT_CC, optimize=True)
+    return OUT_CC
+
+
 if __name__ == "__main__":
     for p in (main(), buy_cheap(), catch_winners(), benter(), vix_regime(),
-              market_cycle(), fib_sizing(), fib_trim()):
+              market_cycle(), fib_sizing(), fib_trim(), covered_calls()):
         print(f"wrote {p.name:<24} ({p.stat().st_size/1024:.0f} KB)")
