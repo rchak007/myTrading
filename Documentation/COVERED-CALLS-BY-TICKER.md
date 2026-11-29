@@ -74,4 +74,10 @@ That's roughly one big jump every week or two.
 |---|---|---:|---|
 | Calm   | SPY | 0.15–0.20 | 14–30 days |
 | Normal | GOOG, IBIT, TSLA | 0.15 (TSLA 0.12–0.15) | 7–14 days |
-| Wild   | MSTR, SNDK, CBRS, CRWV | **0.10** | **7 days** |
+| Wild   | MSTR, SNDK, CBRS, CRWV, SPCX, ANT | **0.10** | **7 days** |
+
+**SPCX and ANT** (added 2026-11-28, planned 100 shares each) are WILD:
+SPCX ~80% volatility since its 2026-06-12 IPO, ANT listed 2026-11-19. Both
+are new listings, so check earnings and the **lock-up expiry** (usually ~180
+days after the IPO: SPCX around early-to-mid Dec 2026, ANT around May 2027)
+before every sale. Don't sell a call that expires across the lock-up date.

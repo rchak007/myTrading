@@ -106,7 +106,7 @@ PLACEHOLDER_FUTURE = True
 
 
 STOCK_TICKERS = [
-    "AAPL","AAOI","ABTC", "AEHR",  "ALAB", "AMAT", "AMD", "AMZN", "APH","APLD","APP","ARKB", "ARM" , "ASML", "ASTS", "AVAV", "AVGO",
+    "AAPL","AAOI","ABTC", "AEHR",  "ALAB", "AMAT", "AMD", "AMZN", "ANT", "APH","APLD","APP","ARKB", "ARM" , "ASML", "ASTS", "AVAV", "AVGO",
     "BABA", "BE", "BKR", "BMNR", "BOTZ", "BWXT", "CBRS",
     "CEG",  "CFG", "CIEN", "CLSK", "COIN","COHR","COPX", "CORZ", "CRCL", "CRDO","CRWV", "CRWD", "CTVA",
     "DELL", "DPRO", "DRAM",

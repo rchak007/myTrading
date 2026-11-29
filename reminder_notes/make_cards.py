@@ -656,7 +656,7 @@ def covered_calls_by_ticker() -> Path:
         ("NORMAL", AMBER, "GOOG · IBIT · TSLA", "0.15", "7-14 days",
          "TSLA 0.12-0.15 · IBIT/BTC gaps over weekends"),
         ("WILD", RED, "MSTR · SNDK · CBRS · CRWV", "0.10", "7 days max",
-         "27-53 days a year move >8% · gap past = let go"),
+         "+ SPCX · ANT (new IPOs) · gap past = let go"),
     ]
     y = 300
     for name, colour, tick, delta, exp, note in groups:
