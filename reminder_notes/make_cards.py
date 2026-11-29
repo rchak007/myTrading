@@ -14,6 +14,7 @@ reminder email:
     09-fib-sizing.png      Fibonacci as a swing-line cross-check and dip ladder
     10-fib-trim.png        the way up: fib extension trim ladder, core kept
     11-covered-calls.png   covered-call rules: delta, strike, expiry, rolls
+    12-covered-calls-by-ticker.png  calm / normal / wild: delta + expiry
 
     .venv/bin/python reminder_notes/make_cards.py
 
@@ -40,6 +41,7 @@ OUT_CYCLE = HERE / "08-market-cycle.png"
 OUT_FIB = HERE / "09-fib-sizing.png"
 OUT_FIB_TRIM = HERE / "10-fib-trim.png"
 OUT_CC = HERE / "11-covered-calls.png"
+OUT_CC_TICK = HERE / "12-covered-calls-by-ticker.png"
 W, H = 1600, 1120
 
 BG = (13, 13, 16)
@@ -627,7 +629,59 @@ def covered_calls() -> Path:
     return OUT_CC
 
 
+def covered_calls_by_ticker() -> Path:
+    """Companion to 11: the same rules, with delta and expiry set by how
+    wild the ticker is. Groups from one year of daily prices, 2026-11-28
+    (Documentation/COVERED-CALLS-BY-TICKER.md has the numbers)."""
+    w, h = 1600, 900
+    img = Image.new("RGB", (w, h), BG)
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, 14, h], fill=VIOLET)
+
+    d.text((78, 76), "COVERED CALLS  —  BY TICKER", font=font(62, True),
+           fill=VIOLET, anchor="lm")
+    d.text((78, 136),
+           "Card 11 rules for all. Only delta and expiry change with how wild it is.",
+           font=font(30), fill=WHITE, anchor="lm")
+    d.line([(78, 180), (w - 78, 180)], fill=LINE, width=2)
+
+    cols = [(78, "GROUP"), (360, "TICKERS"), (920, "MAX DELTA"),
+            (1180, "EXPIRY")]
+    for x, t in cols:
+        d.text((x, 222), t, font=font(26, True), fill=MUTED, anchor="lm")
+
+    groups = [
+        ("CALM", TEAL, "SPY", "0.15-0.20", "14-30 days",
+         "vol ~15-20% · no 8% days · weeklies too thin"),
+        ("NORMAL", AMBER, "GOOG · IBIT · TSLA", "0.15", "7-14 days",
+         "TSLA 0.12-0.15 · IBIT/BTC gaps over weekends"),
+        ("WILD", RED, "MSTR · SNDK · CBRS · CRWV", "0.10", "7 days max",
+         "27-53 days a year move >8% · gap past = let go"),
+    ]
+    y = 300
+    for name, colour, tick, delta, exp, note in groups:
+        d.rectangle([78, y - 44, w - 78, y + 96], outline=colour, width=3)
+        d.text((106, y), name, font=font(34, True), fill=colour, anchor="lm")
+        d.text((360, y), tick, font=font(30, True), fill=WHITE, anchor="lm")
+        d.text((920, y), delta, font=font(34, True), fill=colour, anchor="lm")
+        d.text((1180, y), exp, font=font(30, True), fill=WHITE, anchor="lm")
+        d.text((360, y + 52), note, font=font(25), fill=MUTED, anchor="lm")
+        y += 168
+
+    d.text((78, 812),
+           "Earnings: TSLA Jan 27 · GOOG Feb 3 · MSTR Feb 4 · SNDK Feb 15 · "
+           "CBRS / CRWV: check each time",
+           font=font(25), fill=(196, 181, 253), anchor="lm")
+    d.text((78, 856),
+           "TSLA delivery days and BTC weekends count like earnings.",
+           font=font(25), fill=MUTED, anchor="lm")
+
+    img.save(OUT_CC_TICK, optimize=True)
+    return OUT_CC_TICK
+
+
 if __name__ == "__main__":
     for p in (main(), buy_cheap(), catch_winners(), benter(), vix_regime(),
-              market_cycle(), fib_sizing(), fib_trim(), covered_calls()):
+              market_cycle(), fib_sizing(), fib_trim(), covered_calls(),
+              covered_calls_by_ticker()):
         print(f"wrote {p.name:<24} ({p.stat().st_size/1024:.0f} KB)")
