@@ -787,6 +787,55 @@ def read_intents(book, log=print) -> pd.DataFrame:
     return df
 
 
+# THE NOTES TAB. Chakravarti, 2026-12-04: "i created a notes tab ... you check
+# the ticker there, and place the 1st 2-3 lines with semi-colon on the NOTES
+# line. I will just add notes in the tab directly." Typed by hand, so it is
+# READ here and never written. Module state rather than a build_dashboard
+# argument because three tabs (Dashboard, REST-DASHBOARD, CRYPTO) are built
+# from it and every one should show the same notes.
+NOTES_TAB = os.getenv("GSHEET_NOTES_TAB", "NOTES")
+NOTES_SHOWN = 3
+_SHEET_NOTES: dict[str, list[tuple[str, str]]] = {}
+
+
+def parse_sheet_notes(values) -> dict[str, list[tuple[str, str]]]:
+    """{TICKER: [(date, text), ...]} from the tab's raw values, in tab order.
+
+    Columns are found by header name (TICKER / Date / NOTES, any case), falling
+    back to A / B / C, so inserting a column later does not silently shift
+    what is read. Rows without a ticker or without text are skipped.
+    """
+    if not values:
+        return {}
+    hdr = [str(h).strip().upper() for h in values[0]]
+
+    def col(name, default):
+        return hdr.index(name) if name in hdr else default
+
+    it, idt, inote = col("TICKER", 0), col("DATE", 1), col("NOTES", 2)
+    out: dict[str, list[tuple[str, str]]] = {}
+    for row in values[1:]:
+        cell = lambda i: str(row[i]).strip() if i < len(row) else ""  # noqa: E731
+        t, text = cell(it).upper(), cell(inote)
+        if t and text:
+            out.setdefault(t, []).append((cell(idt), text))
+    return out
+
+
+def load_sheet_notes(book, log=print) -> dict:
+    """Read the NOTES tab into _SHEET_NOTES. Fail-soft: no tab, no notes."""
+    global _SHEET_NOTES
+    try:
+        values = book.worksheet(NOTES_TAB).get_all_values()
+        _SHEET_NOTES = parse_sheet_notes(values)
+        log(f"NOTES tab: {sum(map(len, _SHEET_NOTES.values()))} note(s) "
+            f"on {len(_SHEET_NOTES)} ticker(s)")
+    except Exception as e:                               # noqa: BLE001
+        log(f"⚠️  could not read the '{NOTES_TAB}' tab — no sheet notes: {e}")
+        _SHEET_NOTES = {}
+    return _SHEET_NOTES
+
+
 def load_fenced(log=print) -> set:
     """{(acct_last3, TICKER)} for every ACTIVE reserve, funded or not.
 
@@ -1718,13 +1767,8 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
         marks["ticker"].append(hdr_row)
         if on_beth:
             marks["beth"].append(hdr_row)
-        # THE NOTE GOES ABOVE THE NUMBERS, not below them.
-        #
-        # "20 shares I never sell" changes how you read the Qty line directly
-        # underneath, so it has to be read first. Below the table it would be
-        # a footnote to a decision already made.
-        for d, txt in notes.get(str(ticker).upper(), []):
-            marks["note"].append(add(["", f"📌 {d}  {txt}"]))
+        # Notes used to sit here, above the numbers. Chakravarti moved them to
+        # their own NOTES section just above ORDERS on 2026-12-04 — see below.
 
         if want("POSITIONS"):
             marks["header"].append(add([""] + POS_HDR))
@@ -1814,6 +1858,33 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
             # the tiers vary in number, so a fixed 2-row span would either
             # miss a row or bleed onto the spacer below it.
             marks["rec"].append((first, len(rec_lines)))
+
+        # NOTES, just above ORDERS. Chakravarti, 2026-12-04: "create a row
+        # called NOTES - maybe place right before the ORDERS row ... NOTE
+        # acct, ticker and actual text". One row per dated fragment: Date ·
+        # Acct · Note, the text spilling right across the empty cells. The
+        # label row is written even with no notes (Dashboard tabs only), so
+        # there is always a visible place for one; a tab without ORDERS shows
+        # the section only when a note actually exists.
+        #
+        # Changed the same day: the notes are typed straight into the NOTES
+        # tab (TICKER · Date · NOTES), and this line shows the first
+        # NOTES_SHOWN of that ticker's rows there, "; "-joined, then any older
+        # `note`-verb notes. Read once per cycle by load_sheet_notes().
+        tk = str(ticker).upper()
+        my_notes = list(_SHEET_NOTES.get(tk, [])) + \
+            [(d, t) for d, t in notes.get(tk, [])]
+        if my_notes or want("ORDERS"):
+            add([])
+            shown = my_notes[:NOTES_SHOWN]
+            line = "; ".join(f"{d} {t}".strip() for d, t in shown)
+            more = len(my_notes) - len(shown)
+            if more > 0:
+                line += f"   (+{more} more on the NOTES tab)"
+            r = add(["", "NOTES", line or "— none —"])
+            marks["label"].append(r)
+            if shown:
+                marks["note"].append(r)
 
         # ORDERS. Skipped entirely on a tab that has no brokerage side to
         # it — the CRYPTO tab holds subnet alpha in a Bittensor wallet, and
@@ -2075,7 +2146,7 @@ def _paint(ws, marks, log):
         if marks.get("note"):
             # Warm paper, italic. Distinct from every machine-generated
             # colour on the tab, because this is the one line a human wrote.
-            ws.format([f"B{r}:{_last_col()}{r}" for r in marks["note"]],
+            ws.format([f"C{r}:{_last_col()}{r}" for r in marks["note"]],
                       {"backgroundColor": {"red": 1.0, "green": 0.98,
                                            "blue": 0.88},
                        "textFormat": {"italic": True,
@@ -2614,6 +2685,7 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
         pos_raw, opts = fetch_positions_detailed(client_wrapper, log=log,
                                                  with_options=True)
     intents = read_intents(book, log=log)
+    load_sheet_notes(book, log=log)
     fenced = load_fenced(log=log)
     if fenced:
         log(f"Fenced pairs: {len(fenced)}")
