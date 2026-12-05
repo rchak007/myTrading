@@ -114,7 +114,7 @@ STOCK_TICKERS = [
     "HHH", "HIMS", "HODL","HOOD","IBIT", "IBM", "IDR","INOD","INVA", "IONQ", "IRDM",  "IREN", "JOBY", "KTOS",
     "LEU","LITE", "LMT", "LRCX","LTBR" , "LUNR",
     "META","MNST", "MP", "MPWR", "MRVL", "MSFT","MSTR","MSTX", "MTSI",  "MU", "MXL",
-    "NBIS", "NBR", "NEE", "NET", "NOC", "NPK", "NPPTF","NVDA", "OKLO", "ONDS", "ORCL", "OUST",
+    "NBIS", "NBR", "NEE", "NET", "NOC", "NPK", "NPPTF","NVDA", "OKLO", "ONDS", "ONTO", "ORCL", "OUST",
     "PANW", "PBLS", "PL", "PLTR",
     "QBTS","QQQ","QUBT","RCAT", "RDDT", "RDW", "RGTI", "RIOT", "RKLB", "RTX",
     "ECHO", "SE", "SIMO", "SITM", "SKHY", "SLV", "SOFI", "SPCX", "SPY", "SMCI", "SMR", "SNA", "SNDK", "SSK","STKE", "STM", "STRC", "STX",
@@ -124,9 +124,13 @@ STOCK_TICKERS = [
 ]
 
 
+# I/O Fund list, back in use. Replaced 2026-12-05 from Chakravarti's sheet
+# (it was retired 2026-10-19). Was: ALAB AAOI AMD BE COHR GEV GLW LITE LINKUSD
+# META MTSI MU MXL NEE NVDA PLTR RDDT SIMO SITM SNDK. Names here but NOT in
+# BETH_FUNDS get an "IO-FUND" tag on the Dashboard instead of "BETH".
 IO_FUND = [
-    "ALAB","AAOI", "AMD", "BE", "COHR","GEV", "GLW", "LITE","LINKUSD","META","MTSI", "MU", 
-    "MXL",  "NEE", "NVDA","PLTR","RDDT", "SIMO", "SITM",  "SNDK"
+    "AAOI", "ALAB", "AMD", "BE", "COHR", "GEV", "LRCX", "MU", "MXL", "MPWR",
+    "NET", "NVDA", "ONTO", "SKHY", "SIMO", "SITM", "SNDK", "STX", "WDC",
 ]
 
 # Beth Kindig / I/O Fund — the CURRENT quarterly list.

@@ -1507,8 +1507,9 @@ def _rec_rows(ticker, price, signals_df, is_fenced, pos_width,
     return out
 
 
-def _beth_tickers(log=print) -> set:
-    """BETH_FUNDS out of app.py, read as SOURCE rather than imported.
+def _beth_tickers(log=print, name="BETH_FUNDS") -> set:
+    """BETH_FUNDS (or another list, by `name`) out of app.py, read as SOURCE
+    rather than imported.
 
     `import app` pulls in schwabdev and a Streamlit page — far too much to drag
     into a sheet writer, and it would fail outright anywhere those are absent.
@@ -1523,11 +1524,11 @@ def _beth_tickers(log=print) -> set:
         tree = ast.parse((Path(__file__).resolve().parent / "app.py").read_text())
         for node in tree.body:
             if isinstance(node, ast.Assign) and any(
-                    getattr(t, "id", "") == "BETH_FUNDS" for t in node.targets):
+                    getattr(t, "id", "") == name for t in node.targets):
                 return {str(e.value).upper() for e in node.value.elts
                         if isinstance(e, ast.Constant)}
     except Exception as e:                      # noqa: BLE001
-        log(f"⚠️  could not read BETH_FUNDS from app.py: {e}")
+        log(f"⚠️  could not read {name} from app.py: {e}")
     return set()
 
 
@@ -1708,6 +1709,9 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
                                        or "SUBNET" in sections) else None
 
     beth = _beth_tickers()
+    # IO-FUND tag: on the I/O Fund list but NOT on Beth's (Chakravarti,
+    # 2026-12-05). BETH wins where a name is on both.
+    io_fund = _beth_tickers(name="IO_FUND", log=lambda *_: None) - beth
     watch_only = sorted(beth - set(str(t).upper() for t in order))
     if watch_only:
         print(f"{len(watch_only)} Beth ticker(s) not held, listed as "
@@ -1745,6 +1749,7 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
         # The BETH tag sits in column C, beside the POSITIONS label, so it
         # reads at a glance while scrolling without costing a row.
         on_beth = str(ticker).upper() in beth
+        on_io = str(ticker).upper() in io_fund
         # LAST ATTENDED sits in column D, beside the BETH tag. The value of
         # it is comparative — across 140 blocks you are scanning for the
         # ones with no date or an old one, which is why the age in days is
@@ -1762,10 +1767,11 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
         # long enough to spill across E and F. It is written for EVERY block,
         # dated or not — see due_tag().
         hdr_row = add([ticker, "POSITIONS" if want("POSITIONS") else "",
-                       "BETH" if on_beth else "", att, "", "",
+                       "BETH" if on_beth else ("IO-FUND" if on_io else ""),
+                       att, "", "",
                        due_tag(due_by_ticker.get(str(ticker).upper(), ""))])
         marks["ticker"].append(hdr_row)
-        if on_beth:
+        if on_beth or on_io:
             marks["beth"].append(hdr_row)
         # Notes used to sit here, above the numbers. Chakravarti moved them to
         # their own NOTES section just above ORDERS on 2026-12-04 — see below.
