@@ -113,7 +113,7 @@ STOCK_TICKERS = [
     "ETHA", "FCEL", "FIG", "GEV", "GLD", "GLXY", "GLW",  "GOOG",
     "HHH", "HIMS", "HODL","HOOD","IBIT", "IBM", "IDR","INOD","INVA", "IONQ", "IRDM",  "IREN", "JOBY", "KTOS",
     "LEU","LITE", "LMT", "LRCX","LTBR" , "LUNR",
-    "META","MNST", "MP","MRVL", "MSFT","MSTR","MSTX", "MTSI",  "MU", "MXL",
+    "META","MNST", "MP", "MPWR", "MRVL", "MSFT","MSTR","MSTX", "MTSI",  "MU", "MXL",
     "NBIS", "NBR", "NEE", "NET", "NOC", "NPK", "NPPTF","NVDA", "OKLO", "ONDS", "ORCL", "OUST",
     "PANW", "PBLS", "PL", "PLTR",
     "QBTS","QQQ","QUBT","RCAT", "RDDT", "RDW", "RGTI", "RIOT", "RKLB", "RTX",
