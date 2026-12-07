@@ -1317,41 +1317,59 @@ def _fib_rows(ticker, price, signals_df, width):
         A, B = float(f["Fib_A"]), float(f["Fib_B"])
         depth = (round((B - float(p)) / (B - A) * 100, 1)
                  if p is not None and B > A else "")
-        # The extension's base: C (the pullback) when there is a real one,
-        # else A (still near the highs - fib.py's "prior swing" / "A→B").
+        # Laid out 2026-12-07: "make it easier for me to see the ABC and how
+        # the levels" are made. One anchors row with A, B and C, then each
+        # ladder with its own formula in the label cell of its value row:
+        #   BUY  = B - ratio x (B-A)      retracement, uses A and B only
+        #   TRIM = C + ratio x (B-A)      extension, measured up from C
+        # When there is no real pullback yet fib.py measures the extension
+        # from A with the prior swing's size; the formula then says so.
+        import math
+        swing = round(B - A, 2)
         how = str(v("Fib_Ext_From"))
-        base_cells = ([f"C = {v('Fib_C')}", v("Fib_C_Date")] if how == "C"
-                      else [f"A = {v('Fib_A')} ({how})", v("Fib_A_Date")]
-                      if how else ["", ""])
-        # Laid out 2026-12-07 after "you are confusing me - Fib Retracement
-        # you have A the low and B the high - why you talk about C?": the
-        # retracement rows carry ONLY A and B; C lives with the TRIM row,
-        # the one place it is used.
+
+        def num(c):
+            try:
+                x = float(f.get(c))
+                return x if math.isfinite(x) else None
+            except (TypeError, ValueError):
+                return None
+
+        e1, e2 = num("Fib_E1272"), num("Fib_E1618")
+        size = round((e2 - e1) / (1.618 - 1.272), 2) if e1 and e2 else None
+        if how == "C":
+            trim_formula = f"= C + r × {swing:,.2f}"
+        elif size is not None:
+            trim_formula = (f"= A + r × {swing:,.2f}" if abs(size - swing) < 0.05
+                            else f"= A + r × {size:,.2f} (prior swing)")
+        else:
+            trim_formula = ""
+        has_c = v("Fib_C") != ""
         groups = [
-            ("RETRACE  A→B", ["A = Low", "A Date", "B = High", "B Date",
-                              "Price now", "Retraced %"],
+            ("ANCHORS", ["A = Low", "A Date", "B = High", "B Date",
+                         "C = Pullback", "C Date", "Swing B−A", "Price now",
+                         "Retraced %"],
              [v("Fib_A"), v("Fib_A_Date"), v("Fib_B"), v("Fib_B_Date"),
-              round(float(p), 2) if p is not None else "", depth]),
-            ("BUY levels", ["0.382 (10%)", "0.5 (25%)", "0.618 (50%)",
-                            "0.786 (75%)", "1.0 = A (100%)"],
+              v("Fib_C") if has_c else "none yet",
+              v("Fib_C_Date") if has_c else "",
+              swing, round(float(p), 2) if p is not None else "", depth],
+             ""),
+            ("BUY  retrace", ["0.382 (10%)", "0.5 (25%)", "0.618 (50%)",
+                              "0.786 (75%)", "1.0 = A (100%)"],
              [v("Fib_382"), v("Fib_500"), v("Fib_618"), v("Fib_786"),
-              v("Fib_1000")]),
-            ("TRIM  extension", ["Measured from", "Date", "1.272 (10%)",
-                                 "1.618 (25%)", "2.0 (35%)", "2.618 (50%)"],
-             base_cells + [v("Fib_E1272"), v("Fib_E1618"), v("Fib_E2000"),
-                           v("Fib_E2618")]),
+              v("Fib_1000")],
+             f"= B − r × {swing:,.2f}"),
+            ("TRIM  extension", ["1.272 (10%)", "1.618 (25%)", "2.0 (35%)",
+                                 "2.618 (50%)"],
+             [v("Fib_E1272"), v("Fib_E1618"), v("Fib_E2000"), v("Fib_E2618")],
+             trim_formula),
         ]
         rows = []
-        for label, names, vals in groups:
+        for label, names, vals, formula in groups:
             head = ["", label] + names
-            line = ["", ""] + vals
+            line = ["", formula] + vals
             rows.append(head[:width] + [""] * max(0, width - len(head)))
             rows.append(line[:width] + [""] * max(0, width - len(line)))
-        # The whole ladder rides on the painted row after the verdict, in
-        # the same cell so it spills across the row instead of being cut off
-        # by a neighbour.
-        # Just the verdict: the ladder itself is in the BUY / TRIM rows
-        # below, so repeating it here only made the bar hard to read.
         label_row = ["", "FIB", tag, why]
         return label_row, rows, action
     except Exception:                                   # noqa: BLE001
