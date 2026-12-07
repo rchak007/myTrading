@@ -970,12 +970,21 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
         states = sorted(SATY_DIR.glob("state-*.json"))
         if states:
             d = _json.loads(states[-1].read_text())["engine"]
+            meta = _json.loads(states[-1].read_text()).get("meta", {})
             out.append(f"{states[-1].stem[6:]}: phase {d['phase']}, "
-                       f"{len(d['steps'])} step(s), {len(d['trades'])} trade(s)")
+                       f"{len(d['steps'])} step(s), {len(d['trades'])} trade(s), "
+                       f"emailed through step-line {meta.get('emailed', '?')}")
             for st in d["steps"][-4:]:
                 out.append(f"  step {st['n']}: {st['text'][:160]}")
         else:
             out.append("no session state yet")
+        try:                     # last mail results, so a silent inbox explains itself
+            lines = (SATY_DIR / "bot.log").read_text().splitlines()
+            mail = [ln for ln in lines if "saty mail:" in ln][-4:]
+            out.append("mail log:" if mail else "mail log: no send attempts logged")
+            out += [f"  {ln}" for ln in mail]
+        except OSError:
+            out.append("mail log: no bot.log yet")
         return 0, "\n".join(out)
     return 2, f"unknown SATY verb {verb}"
 
