@@ -37,6 +37,7 @@ MAIL_ENV_CANDIDATES = [
     Path.home() / "agents" / "market-tracker" / ".env",
     Path("/home/chakravarti/agents/market-tracker/.env"),
     Path("/home/rchak007/agents/market-tracker/.env"),
+    Path(__file__).resolve().parent / ".env",   # myTrading's own (Pi 1 has no market-tracker)
 ]
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
