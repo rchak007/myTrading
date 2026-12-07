@@ -308,6 +308,7 @@ PY_VERBS = {
     "saty_on":      (False, False),
     "saty_off":     (False, False),
     "saty_status":  (False, False),
+    "saty_restart": (False, False),
     "verbs_doc":    (False, False),
     "orders_doc":   (False, False),
     # Sticky notes. Free text, so the whole of column B after the ticker is
@@ -955,6 +956,19 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
                    + (" The running session was stopped." if running else ""))
     if verb == "saty_start":
         return _saty_launch(force=True)
+    if verb == "saty_restart":
+        # Stop the running session and start it again on the current code.
+        # Today's steps and trade are kept (state file); unsent steps go out.
+        import subprocess as sp
+        import time as _t
+        sp.run(["pkill", "-f", str(REPO / "saty_bot.py")], capture_output=True)
+        for _ in range(20):
+            if sp.run(["flock", "-n", str(SATY_LOCK), "true"],
+                      capture_output=True).returncode == 0:
+                break
+            _t.sleep(0.5)
+        code, msg = _saty_launch(force=True)
+        return code, f"stopped the old session; {msg}"
     if verb == "saty_status":
         import json as _json
         import subprocess as sp
@@ -985,6 +999,12 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
             out += [f"  {ln}" for ln in mail]
         except OSError:
             out.append("mail log: no bot.log yet")
+        try:
+            import saty_mail
+            out.append("gmail login file:")
+            out += saty_mail.mail_env_report()
+        except Exception as e:                           # noqa: BLE001
+            out.append(f"gmail login check failed: {type(e).__name__}")
         return 0, "\n".join(out)
     return 2, f"unknown SATY verb {verb}"
 
@@ -1603,8 +1623,9 @@ VERB_DOCS = [
     ("orders_doc", "—", "orders_doc", "Rebuild the howOrdersWork tab in the ORDERS book — every column, both trigger kinds, all four Qty forms, chaining and the status vocabulary."),
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
-    ("saty_status", "—", "saty_status", "SPX 0DTE paper bot: running or not, ON/OFF, how many recipients, today's phase and the last 4 steps."),
+    ("saty_status", "—", "saty_status", "SPX 0DTE paper bot: running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_check", "—", "saty_check", "Read-only: today's Saty ATR levels, the live 10-min ribbon and an at-the-money SPXW quote. Compare with TradingView. Sends no email."),
+    ("saty_restart", "—", "saty_restart", "Stop the running paper bot and start it again on the latest pulled code. Keeps today's steps and any open paper trade; unsent step emails go out."),
     ("saty_start", "—", "saty_start", "Start the paper bot now (it normally starts itself weekdays from 06:00 PT). Paper only: it has no code that can place an order."),
     ("saty_off", "—", "saty_off", "Stop the paper bot and keep it from auto-starting."),
     ("saty_on", "—", "saty_on", "Let the paper bot auto-start again on weekdays from 06:00 PT."),

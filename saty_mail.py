@@ -64,10 +64,45 @@ def recipients() -> list[str]:
         return []
 
 
+ENV_GLOBS = ["agents/*/.env", "agents/*/*.env", "github/*/.env", "*/.env",
+             "*/*/.env"]
+
+
+def _has_key(p: Path) -> bool:
+    try:
+        return p.is_file() and "GMAIL_APP_PASSWORD" in p.read_text()
+    except OSError:
+        return False
+
+
+def find_mail_env() -> Path | None:
+    """The listed paths first, then any .env under home that carries
+    GMAIL_APP_PASSWORD (read in place, never copied). 2026-12-07: Pi 1 had
+    no market-tracker/.env, so the listed paths alone found nothing."""
+    for c in MAIL_ENV_CANDIDATES:
+        if c and _has_key(c):
+            return c
+    home = Path.home()
+    for pat in ENV_GLOBS:
+        for p in sorted(home.glob(pat)):
+            if _has_key(p):
+                return p
+    return None
+
+
+def mail_env_report() -> list[str]:
+    """Paths and yes/no only - never a value. For saty_status."""
+    out = []
+    for c in MAIL_ENV_CANDIDATES:
+        if c:
+            out.append(f"  {c}: {'HAS Gmail password' if _has_key(c) else ('exists, no password' if c.exists() else 'missing')}")
+    found = find_mail_env()
+    out.append(f"  -> using: {found if found else 'NOTHING FOUND on this Pi'}")
+    return out
+
+
 def _load_mail_env() -> dict:
-    path = next((c for c in MAIL_ENV_CANDIDATES
-                 if c and c.exists() and "GMAIL_APP_PASSWORD" in c.read_text()),
-                None)
+    path = find_mail_env()
     values = {}
     if path:
         for line in path.read_text().splitlines():
