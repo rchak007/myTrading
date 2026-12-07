@@ -107,6 +107,9 @@ LOGS = {
     "crypto": REPO / "job_crypto.log",
     "45":     REPO / "job_45.log",
     "ops":    AUDIT_LOG,
+    # The SPX 0DTE paper bot (saty_bot.py). Its own log; stdout.log next to
+    # it catches anything that dies before the bot's logger is up.
+    "saty":   STATE_DIR / "saty" / "bot.log",
 }
 
 # Directories you may pass to ls. Same rule: key in, path out.
@@ -222,6 +225,10 @@ VERBS = {
     # 300s: pip on a Pi builds wheels and is slow. svc_log's 60s cap already
     # cost us a FAIL on a journalctl that simply needed longer.
     "pip_upgrade": (_pip_upgrade, 300, True),
+    # Read-only: today's SATY map, the live ribbon and an ATM SPXW quote,
+    # so the levels can be checked against TradingView. Sends no email.
+    "saty_check": (lambda a: [[str(REPO / ".venv" / "bin" / "python"),
+                               str(REPO / "saty_bot.py"), "--check"]], 120, False),
     # RUNS ON PI 2, NOT HERE. Pi 1 only acknowledges it, so the row is
     # stamped rather than REJECTED; pi2_ops.py on Pi 2 reads the sheet
     # (viewer-only), sees the stamped row, runs ~/start-claude-sessions.sh
@@ -293,6 +300,14 @@ PY_VERBS = {
     # detached and returns at once — see _run_signals for why it must not
     # block the poller. Places no orders and moves no money; it recomputes
     # signals and rewrites the read-only tabs.
+    # SPX 0DTE PAPER bot. None of these can place an order: the bot has no
+    # order code path at all. saty_mail_to writes the recipient list to a
+    # file on Pi 1 because the repo is public and addresses must not be in it.
+    "saty_mail_to": (True,  False),
+    "saty_start":   (False, False),
+    "saty_on":      (False, False),
+    "saty_off":     (False, False),
+    "saty_status":  (False, False),
     "verbs_doc":    (False, False),
     "orders_doc":   (False, False),
     # Sticky notes. Free text, so the whole of column B after the ticker is
@@ -833,11 +848,140 @@ def _run_signals() -> tuple[int, str]:
                "Finished when that log shows '⏱ Total runtime'.")
 
 
+# ---------------------------------------------------------------------
+# SATY: the SPX 0DTE paper bot
+# ---------------------------------------------------------------------
+SATY_DIR = STATE_DIR / "saty"
+SATY_LOCK = Path(os.getenv("SATY_LOCK", "/tmp/saty_bot.lock"))
+SATY_WINDOW = ("06:00", "12:55")     # Pacific; the bot itself stops at 13:00 PT
+SATY_MAX_LAUNCHES = 30               # per day; a crash loop must not run forever
+
+
+def _saty_launch(force: bool = False) -> tuple[int, str]:
+    """Start saty_bot.py detached under its own flock. Same shape as
+    _run_signals: setsid --fork, flock -n, return at once."""
+    import shutil
+    import subprocess as sp
+    from datetime import datetime as _dt
+
+    today = _dt.now().date().isoformat()
+    py = REPO / ".venv" / "bin" / "python"
+    bot = REPO / "saty_bot.py"
+    if not bot.exists():
+        return 1, "saty_bot.py is not in the repo yet - git_pull first"
+    if (SATY_DIR / "disabled").exists() and not force:
+        return 0, "SATY bot is OFF (saty_on to enable)"
+    if (SATY_DIR / f"done-{today}").exists():
+        return 0, "SATY bot already finished today's session"
+    for tool in ("setsid", "flock"):
+        if not shutil.which(tool):
+            return 1, f"{tool} is not installed"
+    if sp.run(["flock", "-n", str(SATY_LOCK), "true"],
+              capture_output=True).returncode != 0:
+        return 0, "SATY bot is already running"
+    SATY_DIR.mkdir(parents=True, exist_ok=True)
+    counter = SATY_DIR / f"launches-{today}"
+    try:
+        n = int(counter.read_text().strip() or 0)
+    except (OSError, ValueError):
+        n = 0
+    if n >= SATY_MAX_LAUNCHES and not force:
+        return 1, (f"SATY bot launched {n} times today and keeps exiting - "
+                   f"not retrying. Look at: tail_log saty")
+    counter.write_text(str(n + 1))
+    fh = (SATY_DIR / "stdout.log").open("a", buffering=1)
+    sp.Popen(["setsid", "--fork", "flock", "-n", str(SATY_LOCK), str(py), str(bot)],
+             cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh, stderr=sp.STDOUT,
+             start_new_session=True)
+    audit(event="saty_started", launch=n + 1)
+    return 0, f"SATY bot started (launch {n + 1} today). Watch: tail_log saty"
+
+
+def saty_autostart() -> None:
+    """Called by every poll. Weekdays inside SATY_WINDOW (Pacific), start
+    the bot if it isn't running, isn't done for the day and isn't OFF.
+    Never raises: the ops channel matters more than the paper bot."""
+    try:
+        from datetime import datetime as _dt
+        now = _dt.now()
+        if now.weekday() >= 5:
+            return
+        hm = now.strftime("%H:%M")
+        if not (SATY_WINDOW[0] <= hm <= SATY_WINDOW[1]):
+            return
+        if not (REPO / "saty_bot.py").exists():
+            return
+        code, msg = _saty_launch()
+        if "started" in msg:
+            print(f"saty autostart: {msg}")
+    except Exception as e:                               # noqa: BLE001
+        print(f"saty autostart skipped: {type(e).__name__}: {e}")
+
+
+def _run_saty(verb: str, arg: str) -> tuple[int, str]:
+    SATY_DIR.mkdir(parents=True, exist_ok=True)
+    if verb == "saty_mail_to":
+        import saty_mail
+        emails = saty_mail.parse_recipients(arg)
+        if not emails:
+            return 2, ("no valid email address found.\n"
+                       "  e.g.  saty_mail_to  you@gmail.com, friend@gmail.com\n"
+                       "This REPLACES the list. Only SATY bot emails go to it.")
+        saty_mail.MAIL_TO_FILE.parent.mkdir(parents=True, exist_ok=True)
+        saty_mail.MAIL_TO_FILE.write_text("\n".join(emails) + "\n")
+        try:
+            saty_mail.MAIL_TO_FILE.chmod(0o600)
+        except OSError:
+            pass
+        return 0, (f"SATY emails will go to {len(emails)} address(es):\n  "
+                   + "\n  ".join(emails))
+    if verb == "saty_on":
+        (SATY_DIR / "disabled").unlink(missing_ok=True)
+        return 0, ("SATY bot ON. It starts itself on weekdays from 06:00 PT "
+                   "(the next poll inside that window).")
+    if verb == "saty_off":
+        (SATY_DIR / "disabled").write_text("off\n")
+        import subprocess as sp
+        running = sp.run(["flock", "-n", str(SATY_LOCK), "true"],
+                         capture_output=True).returncode != 0
+        sp.run(["pkill", "-f", str(REPO / "saty_bot.py")], capture_output=True)
+        return 0, ("SATY bot OFF. It will not auto-start."
+                   + (" The running session was stopped." if running else ""))
+    if verb == "saty_start":
+        return _saty_launch(force=True)
+    if verb == "saty_status":
+        import json as _json
+        import subprocess as sp
+        running = sp.run(["flock", "-n", str(SATY_LOCK), "true"],
+                         capture_output=True).returncode != 0
+        out = [f"running: {'YES' if running else 'no'}   "
+               f"enabled: {'no (saty_on)' if (SATY_DIR / 'disabled').exists() else 'yes'}"]
+        try:
+            import saty_mail
+            out.append(f"recipients: {len(saty_mail.recipients())}")
+        except Exception:                                # noqa: BLE001
+            pass
+        states = sorted(SATY_DIR.glob("state-*.json"))
+        if states:
+            d = _json.loads(states[-1].read_text())["engine"]
+            out.append(f"{states[-1].stem[6:]}: phase {d['phase']}, "
+                       f"{len(d['steps'])} step(s), {len(d['trades'])} trade(s)")
+            for st in d["steps"][-4:]:
+                out.append(f"  step {st['n']}: {st['text'][:160]}")
+        else:
+            out.append("no session state yet")
+        return 0, "\n".join(out)
+    return 2, f"unknown SATY verb {verb}"
+
+
 def _run_pyverb(verb: str, arg: str) -> tuple[int, str]:
     import schwab_auth
 
     if verb == "run_signals":
         return _run_signals()
+
+    if verb.startswith("saty_"):
+        return _run_saty(verb, arg)
 
     if verb == "verbs_doc":
         return _write_verbs_doc()
@@ -1371,7 +1515,7 @@ VERB_DOCS = [
     ("svc_log", "—", "svc_log", "Last 80 journal lines for the bot service. Can time out if the box is busy."),
     ("ls", "repo | jobs | bots", "ls  jobs", "Directory listing for one of the three repos."),
     ("locks", "—", "locks", "What is holding each flock, and for how long. A stale lock makes every later run exit SILENTLY — `flock -n` is quiet by design."),
-    ("tail_log", "stocks | crypto | 45 | ops | engine | prices", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
+    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
     ("pip_upgrade", "package name", "pip_upgrade  yfinance", "Upgrade one allowlisted library in the venv (yfinance, curl_cffi, requests, pandas, gspread). Shows the version before and after."),
 
     ("token_status", "—", "token_status", "Schwab token state and days remaining."),
@@ -1443,6 +1587,12 @@ VERB_DOCS = [
     ("notes", "—", "notes", "Every live note, one ticker per block, with the date each line was written."),
     ("orders_doc", "—", "orders_doc", "Rebuild the howOrdersWork tab in the ORDERS book — every column, both trigger kinds, all four Qty forms, chaining and the status vocabulary."),
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
+    ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
+    ("saty_status", "—", "saty_status", "SPX 0DTE paper bot: running or not, ON/OFF, how many recipients, today's phase and the last 4 steps."),
+    ("saty_check", "—", "saty_check", "Read-only: today's Saty ATR levels, the live 10-min ribbon and an at-the-money SPXW quote. Compare with TradingView. Sends no email."),
+    ("saty_start", "—", "saty_start", "Start the paper bot now (it normally starts itself weekdays from 06:00 PT). Paper only: it has no code that can place an order."),
+    ("saty_off", "—", "saty_off", "Stop the paper bot and keep it from auto-starting."),
+    ("saty_on", "—", "saty_on", "Let the paper bot auto-start again on weekdays from 06:00 PT."),
     ("verbs_doc", "—", "verbs_doc", "Rebuild this tab from the code. Run it after a new verb is added."),
 ]
 
@@ -1584,6 +1734,11 @@ def main() -> int:
         print(f"\nlog keys: {', '.join(sorted(LOGS))}")
         print(f"dir keys: {', '.join(sorted(DIRS))}")
         return 0
+
+    # The SPX 0DTE paper bot starts itself from here: the poller already
+    # runs every minute on Pi 1, so no crontab edit and no login is needed.
+    if not args.dry_run:
+        saty_autostart()
 
     ws = open_sheet()
 

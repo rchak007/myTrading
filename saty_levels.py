@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+saty_levels.py
+==============
+The arithmetic behind Saty Mahajan's three TradingView indicators, ported so
+the SPX 0DTE paper bot can compute what the chart shows. Pure functions, no
+broker, no clock: everything here is testable against fixtures.
+
+  * ATR Levels  (Day mode)  -> atr_levels()
+  * Pivot Ribbon            -> ribbon()
+  * Volume Stack            -> volume_split()
+
+FIDELITY TO THE PINE. The values have to match the chart, or the bot and the
+user are looking at different maps:
+
+  - ATR is Wilder's (Pine `ta.atr` = `ta.rma` of true range), seeded with a
+    simple mean of the first `length` true ranges, exactly as `ta.rma` is.
+  - Day mode anchors on YESTERDAY's close and YESTERDAY's ATR
+    (`close[1]`, `ta.atr(14)[1]` with "Use current close" OFF), so the lines
+    are fixed for the whole session. Callers pass completed daily bars only.
+  - `ta.ema` is seeded with an SMA of the first `length` values.
+  - The ribbon reads CLOSED bars only (the Pine uses `[rt_offset]` on the
+    live bar for the same reason).
+
+The playbook author matched his own port to TradingView within ~1.9 SPX
+points (p. 18); the bot logs its levels at the open so they can be checked.
+"""
+from __future__ import annotations
+
+# Saty's ladder. "trigger" is his 23.6%; the rest are the Fibonacci lines the
+# ATR Levels indicator draws between the close and +/-1 ATR.
+FIBS = {
+    "trigger": 0.236,
+    "gg": 0.382,          # Golden Gate
+    "half": 0.5,
+    "mid": 0.618,         # first profit target
+    "786": 0.786,
+    "full": 1.0,          # +/-1 ATR, the full-range target
+}
+
+
+def true_ranges(daily):
+    """daily: oldest -> newest dicts with high/low/close. First bar has no
+    previous close, so its true range is high - low (Pine's ta.tr does the
+    same on bar 0)."""
+    out = []
+    for i, b in enumerate(daily):
+        h, l = float(b["high"]), float(b["low"])
+        if i == 0:
+            out.append(h - l)
+            continue
+        pc = float(daily[i - 1]["close"])
+        out.append(max(h - l, abs(h - pc), abs(l - pc)))
+    return out
+
+
+def wilder(values, length):
+    """Pine ta.rma: SMA seed over the first `length`, then (prev*(n-1)+x)/n."""
+    if len(values) < length:
+        return None
+    v = sum(values[:length]) / length
+    for x in values[length:]:
+        v = (v * (length - 1) + x) / length
+    return v
+
+
+def atr_levels(daily, length: int = 14) -> dict | None:
+    """Saty ATR Levels, Day mode, from COMPLETED daily bars.
+
+    Returns {"prev_close", "atr", "levels": {name: (up, down)}} or None if
+    there is not enough history.
+    """
+    if len(daily) < length + 1:
+        return None
+    atr = wilder(true_ranges(daily), length)
+    pc = float(daily[-1]["close"])
+    levels = {k: (pc + f * atr, pc - f * atr) for k, f in FIBS.items()}
+    return {"prev_close": pc, "atr": atr, "levels": levels}
+
+
+def ema_series(values, length):
+    """Pine ta.ema over a list. None until `length` values exist."""
+    out = [None] * len(values)
+    if len(values) < length:
+        return out
+    alpha = 2.0 / (length + 1)
+    v = sum(values[:length]) / length
+    out[length - 1] = v
+    for i in range(length, len(values)):
+        v = alpha * values[i] + (1 - alpha) * v
+        out[i] = v
+    return out
+
+
+def ribbon(closes, *, stable_bars: int = 3) -> dict | None:
+    """Saty Pivot Ribbon on CLOSED bars (oldest -> newest).
+
+    Returns the last bar's 8/13/21/34/48 EMAs plus:
+      bull / bear   -- price >= 8 >= 21 >= 34 (or the mirror), Saty's
+                       "trend" label in ATR Levels
+      fast_bull     -- fast cloud colour (8 vs 21)
+      slow_bull     -- slow cloud colour (21 vs 34)
+      conviction    -- "bull" if 13 >= 48 else "bear" (the arrows)
+      stable_bull / stable_bear -- the stack held for the last `stable_bars`
+                       closed bars: the numeric stand-in for "not twisting"
+      spread        -- ema8 - ema34 in index points (the fan width)
+    """
+    if len(closes) < 48 + stable_bars:
+        return None
+    e = {n: ema_series(closes, n) for n in (8, 13, 21, 34, 48)}
+
+    def stacked(i, up):
+        c, a, b, d = closes[i], e[8][i], e[21][i], e[34][i]
+        if None in (a, b, d):
+            return False
+        return (c >= a >= b >= d) if up else (c <= a <= b <= d)
+
+    last = len(closes) - 1
+    return {
+        "close": closes[last],
+        "ema8": e[8][last], "ema13": e[13][last], "ema21": e[21][last],
+        "ema34": e[34][last], "ema48": e[48][last],
+        "bull": stacked(last, True),
+        "bear": stacked(last, False),
+        "fast_bull": e[8][last] >= e[21][last],
+        "slow_bull": e[21][last] >= e[34][last],
+        "conviction": "bull" if e[13][last] >= e[48][last] else "bear",
+        "stable_bull": all(stacked(last - k, True) for k in range(stable_bars)),
+        "stable_bear": all(stacked(last - k, False) for k in range(stable_bars)),
+        "spread": e[8][last] - e[34][last],
+    }
+
+
+def volume_split(bar) -> dict:
+    """Saty Volume Stack proxy: the share of the candle each side "won".
+
+    buy% = (close - low) / (high - low). A flat bar (high == low) would divide
+    by zero in the Pine; here it is called 50/50 rather than crashing.
+    """
+    h, l, c = float(bar["high"]), float(bar["low"]), float(bar["close"])
+    v = float(bar.get("volume") or 0)
+    rng = h - l
+    buy = 0.5 if rng <= 0 else (c - l) / rng
+    return {"buy_pct": buy * 100, "sell_pct": (1 - buy) * 100,
+            "buyers_win": buy >= 0.5, "volume": v}
+
+
+def expected_move(close: float, vix: float) -> float:
+    """SPX x VIX / 100 / sqrt(252): one standard deviation for the day."""
+    return close * vix / 100.0 / (252 ** 0.5)

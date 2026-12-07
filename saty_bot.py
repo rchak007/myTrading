@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""
+saty_bot.py
+===========
+SPX 0DTE PAPER-TRADING bot: Saty ATR Levels + Pivot Ribbon + Volume Stack,
+run from before the open to after the close on Pi 1, emailing every step.
+
+    .venv/bin/python saty_bot.py            # the session (started by the ops poller)
+    .venv/bin/python saty_bot.py --check    # print today's map, ribbon and an ATM quote; no email
+    .venv/bin/python saty_bot.py --preview  # run the session but print emails instead of sending
+
+PAPER ONLY. It reads Schwab market data ($SPX, $VIX, SPY bars, the SPXW
+chain) and never calls an order endpoint. Schwab has no paper API, so a
+"fill" is the mid price written to a log.
+
+WHERE THINGS GO (all under ~/.local/state/myTrading/saty/)
+    state-YYYY-MM-DD.json   the engine's whole state, saved every tick: a
+                            restart mid-trade resumes, it does not re-enter
+    done-YYYY-MM-DD         written after the close so the poller won't relaunch
+    trades.csv              one row per paper trade, appended, never rewritten
+    bot.log                 everything printed
+    disabled                if present, the poller won't start the bot (saty_off)
+
+HOW IT STARTS. Pi 1's ops poller runs every minute; on weekdays between 06:00
+and 12:55 PT it launches this detached under its own flock unless today's
+done-marker exists or the bot is disabled. So no crontab edit and no Pi 1
+login: `git_pull` is enough. A crash is retried by the next poll.
+
+THE TIMING
+    * the 10-minute bars are refetched ~20 s after each 10-minute boundary
+      and only CLOSED bars are fed to the engine
+    * every 30 s: an SPX quote (and the option quote while a trade is open)
+      drives the -50% stop, the 61.8% trim, the +1 ATR exit and 3:55 flat
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import sys
+import time
+from datetime import date, datetime, timedelta, time as dtime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import saty_levels as sl                                   # noqa: E402
+from saty_engine import Engine                             # noqa: E402
+
+ET = ZoneInfo("America/New_York")
+PT = ZoneInfo("America/Los_Angeles")
+STATE_DIR = Path(os.getenv("MYTRADING_STATE_DIR",
+                           Path.home() / ".local" / "state" / "myTrading")) / "saty"
+NEWS_FILE = HERE / "saty_news.csv"
+TICK_S = 30
+BAR_MIN = 10
+BAR_SETTLE_S = 20
+OPEN, CLOSE = dtime(9, 30), dtime(16, 0)
+NO_SESSION_BY = dtime(9, 55)   # no bar for today by then -> holiday
+
+
+def now_et() -> datetime:
+    return datetime.now(ET)
+
+
+def log(msg: str):
+    stamp = datetime.now(PT).strftime("%Y-%m-%d %H:%M:%S %Z")
+    line = f"[{stamp}] {msg}"
+    print(line, flush=True)
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with (STATE_DIR / "bot.log").open("a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+# ── Schwab data ─────────────────────────────────────────────────────────
+class Market:
+    """Thin read-only wrapper. Every method returns None/[] on failure and
+    logs; the loop treats a miss as 'try again next tick'."""
+
+    def __init__(self):
+        import jobStocksSignals as job
+        from stocks_orders import _raw_client
+        self.wrapper = job.get_schwab_client()
+        self.raw = _raw_client(self.wrapper)
+
+    def candles(self, symbol: str, *, minutes: int | None, days: int) -> list[dict]:
+        try:
+            if minutes:
+                r = self.raw.price_history(symbol, periodType="day", period=days,
+                                           frequencyType="minute", frequency=minutes,
+                                           needExtendedHoursData=False)
+            else:
+                r = self.raw.price_history(symbol, periodType="year", period=1,
+                                           frequencyType="daily", frequency=1)
+            body = r.json() if hasattr(r, "json") else r
+            out = []
+            for c in (body or {}).get("candles") or []:
+                out.append({"t": datetime.fromtimestamp(c["datetime"] / 1000, ET),
+                            "open": float(c["open"]), "high": float(c["high"]),
+                            "low": float(c["low"]), "close": float(c["close"]),
+                            "volume": float(c.get("volume") or 0)})
+            return out
+        except Exception as e:                           # noqa: BLE001
+            log(f"price_history {symbol} failed: {type(e).__name__}: {e}")
+            return []
+
+    def last(self, symbol: str) -> float | None:
+        from schwab_quotes import fetch_quotes, extract_price
+        q = fetch_quotes(self.wrapper, [symbol], log=log)
+        entry = q.get(symbol) or q.get(symbol.upper())
+        if not entry:
+            return None
+        px, _ = extract_price(entry)
+        return px
+
+    def option(self, side: str, strike: int, day: date) -> dict | None:
+        """Today's SPXW contract at exactly this strike: bid/ask/mid."""
+        import option_chain as oc
+        try:
+            fn = next((getattr(self.raw, n) for n in
+                       ("option_chains", "option_chain", "optionChains", "chains")
+                       if callable(getattr(self.raw, n, None))), None)
+            if fn is None:
+                log("no option-chain method on this schwabdev client")
+                return None
+            r = fn("$SPX", contractType=side, strike=strike,
+                   fromDate=day.isoformat(), toDate=day.isoformat())
+            body = r.json() if hasattr(r, "json") else r
+            chain = oc.parse_chain(body or {})
+        except Exception as e:                           # noqa: BLE001
+            log(f"option chain {side} {strike} failed: {type(e).__name__}: {e}")
+            return None
+        right = side[0]
+        for c in chain["contracts"]:
+            if (c["right"] == right and c["expiry"] == day.isoformat()
+                    and abs((c["strike"] or 0) - strike) < 0.01
+                    and c["symbol"].replace(" ", "").startswith("SPXW")
+                    and c["bid"] is not None and c["ask"]):
+                return {"symbol": c["symbol"].strip(), "bid": c["bid"],
+                        "ask": c["ask"], "mid": (c["bid"] + c["ask"]) / 2}
+        return None
+
+
+# ── premarket inputs ────────────────────────────────────────────────────
+def news_for(day: date) -> list[str]:
+    """saty_news.csv rows: date,time_et,event (hand-kept; blank by default)."""
+    try:
+        rows = list(csv.DictReader(NEWS_FILE.open()))
+    except OSError:
+        return []
+    return [f"{r.get('time_et', '').strip()} ET {r.get('event', '').strip()}"
+            for r in rows if (r.get("date") or "").strip() == day.isoformat()]
+
+
+def previous_half_size(day: date) -> bool:
+    files = sorted(p for p in STATE_DIR.glob("state-*.json")
+                   if p.stem[6:] < day.isoformat())
+    if not files:
+        return False
+    try:
+        return bool(json.loads(files[-1].read_text())["engine"].get("half_size"))
+    except Exception:                                    # noqa: BLE001
+        return False
+
+
+def build_map(mkt: Market, day: date):
+    daily = [b for b in mkt.candles("$SPX", minutes=None, days=0)
+             if b["t"].date() < day]
+    lv = sl.atr_levels(daily)
+    vix_daily = [b for b in mkt.candles("$VIX", minutes=None, days=0)
+                 if b["t"].date() < day]
+    vix = vix_daily[-1]["close"] if vix_daily else None
+    return lv, vix, (daily[-1]["t"].date() if daily else None)
+
+
+# ── email rendering ─────────────────────────────────────────────────────
+STEP_TITLES = {
+    1: "Map", 2: "VIX & size", 3: "News", 4: "Watching", 5: "Trigger",
+    6: "Ribbon agrees", 7: "Ribbon fanned", 8: "ATR used", 9: "Risk rules",
+    10: "SPY volume", 11: "Pullback", 12: "Cancel / skip", 13: "Strike",
+    14: "Size", 15: "Paper buy", 16: "Stop", 17: "Trim / 61.8%",
+    18: "Runner exit", 19: "Time stop", 20: "Flat 3:55", 21: "Log", 22: "Done",
+}
+
+
+def _hm(iso: str) -> str:
+    t = datetime.fromisoformat(iso)
+    return f"{t.astimezone(ET):%H:%M} ET / {t.astimezone(PT):%H:%M} PT"
+
+
+def render(state: dict) -> tuple[str, str]:
+    steps = state["steps"]
+    day = state["date"]
+    latest = steps[-1]
+    subject = f"SPX 0DTE paper - {datetime.fromisoformat(day):%a %b %d}"
+    head = (f"LATEST: Step {latest['n']} ({STEP_TITLES.get(latest['n'], '')}) "
+            f"at {_hm(latest['at'])}\n{latest['text']}\n")
+    L = state["levels"]
+    card = ""
+    if L:
+        card = (f"\nTODAY'S MAP  prev close {state['prev_close']:,.2f} | ATR "
+                f"{state['atr']:,.2f} | VIX {state['vix']:,.2f}\n"
+                f"  CALL trigger {L['trigger'][0]:,.2f}  GG {L['gg'][0]:,.2f}  "
+                f"61.8% {L['mid'][0]:,.2f}  +1 ATR {L['full'][0]:,.2f}\n"
+                f"  PUT  trigger {L['trigger'][1]:,.2f}  GG {L['gg'][1]:,.2f}  "
+                f"61.8% {L['mid'][1]:,.2f}  -1 ATR {L['full'][1]:,.2f}\n"
+                f"  Phase now: {state['phase']}\n")
+    lines = ["", "ALL STEPS SO FAR", "-" * 60]
+    for s in steps:
+        lines.append(f"Step {s['n']:>2} {STEP_TITLES.get(s['n'], ''):<14} "
+                     f"{_hm(s['at'])}")
+        lines.append(f"      {s['text']}")
+    foot = ("\n\nPAPER TRADING ONLY - no real orders are sent. "
+            "Education only, not financial advice.")
+    return subject, head + card + "\n".join(lines) + foot
+
+
+# ── persistence ─────────────────────────────────────────────────────────
+def state_path(day: date) -> Path:
+    return STATE_DIR / f"state-{day.isoformat()}.json"
+
+
+def save(day: date, eng: Engine, meta: dict):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    p = state_path(day)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"engine": eng.s, "meta": meta}, indent=1))
+    tmp.replace(p)
+
+
+def load(day: date):
+    p = state_path(day)
+    if p.exists():
+        d = json.loads(p.read_text())
+        return Engine(d["engine"]), d["meta"]
+    return Engine(), {"emailed": 0, "thread": None, "last_bar": None}
+
+
+def append_trades(eng: Engine):
+    f = STATE_DIR / "trades.csv"
+    cols = ["date", "side", "strike", "symbol", "contracts", "entry", "entry_at",
+            "spx_entry", "trimmed", "exit", "exit_at", "pnl", "why"]
+    new = not f.exists()
+    with f.open("a", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+        if new:
+            w.writeheader()
+        for t in eng.s["trades"]:
+            w.writerow({"date": eng.s["date"], **t})
+
+
+# ── the session ─────────────────────────────────────────────────────────
+def flush_mail(eng: Engine, meta: dict, preview: bool):
+    n = len(eng.s["steps"])
+    if n <= meta["emailed"]:
+        return
+    import saty_mail
+    subject, body = render(eng.s)
+    if preview:
+        print("\n" + "=" * 70 + f"\nSUBJECT: {subject}\n" + body + "\n" + "=" * 70)
+        meta["emailed"] = n
+        return
+    first = meta["thread"] is None
+    if first:
+        meta["thread"] = saty_mail.new_thread_id()
+    if saty_mail.send(subject, body, thread_id=meta["thread"], first=first, log=log):
+        meta["emailed"] = n
+    elif first:
+        meta["thread"] = None        # root never went out; next one becomes root
+
+
+def run(preview: bool = False) -> int:
+    day = now_et().date()
+    if day.weekday() >= 5:
+        log("weekend - nothing to do")
+        return 0
+    if (STATE_DIR / f"done-{day.isoformat()}").exists():
+        log("already done for today")
+        return 0
+    mkt = Market()
+    eng, meta = load(day)
+
+    if not eng.s["steps"]:
+        lv, vix, last_day = build_map(mkt, day)
+        if not lv or vix is None:
+            log(f"could not build the map (levels={bool(lv)}, vix={vix}); retry later")
+            return 1
+        log(f"map from daily bar {last_day}: prev close {lv['prev_close']:.2f} "
+            f"ATR {lv['atr']:.2f} VIX {vix:.2f}")
+        eng.premarket(now_et(), lv, vix, sl.expected_move(lv["prev_close"], vix),
+                      previous_half_size(day), news_for(day))
+        save(day, eng, meta)
+        flush_mail(eng, meta, preview)
+        save(day, eng, meta)
+
+    def quote(side, strike):
+        return mkt.option(side, strike, day)
+
+    while not eng.s["closed"]:
+        now = now_et()
+        if now.time() < OPEN:
+            time.sleep(min(TICK_S, max(1, (datetime.combine(day, OPEN, ET) - now)
+                                       .total_seconds())))
+            continue
+
+        # Closed 10-minute bars we haven't fed yet.
+        boundary = now.replace(second=0, microsecond=0,
+                               minute=(now.minute // BAR_MIN) * BAR_MIN)
+        settled = (now - boundary).total_seconds() >= BAR_SETTLE_S
+        last_bar = meta.get("last_bar")
+        if settled and (last_bar is None or
+                        datetime.fromisoformat(last_bar) + timedelta(minutes=BAR_MIN) < boundary):
+            spx_bars = mkt.candles("$SPX", minutes=BAR_MIN, days=10)
+            closed = [b for b in spx_bars if b["t"] + timedelta(minutes=BAR_MIN) <= now]
+            today = [b for b in closed if b["t"].date() == day]
+            if not today and now.time() >= NO_SESSION_BY:
+                log("no SPX bars for today by 9:55 ET - market holiday?")
+                eng.step(22, now, "No SPX session today (holiday or data outage). Done.")
+                eng.s["closed"] = True
+                break
+            spy_bars = {b["t"]: b for b in mkt.candles("SPY", minutes=BAR_MIN, days=2)}
+            for b in today:
+                if last_bar and b["t"] <= datetime.fromisoformat(last_bar):
+                    continue
+                upto = [x["close"] for x in closed if x["t"] <= b["t"]]
+                rib = sl.ribbon(upto)
+                spy = None
+                sb = spy_bars.get(b["t"])
+                if sb:
+                    spy = sl.volume_split(sb)
+                    prior = [x["volume"] for t, x in sorted(spy_bars.items())
+                             if t < b["t"]][-10:]
+                    spy["avg"] = sum(prior) / len(prior) if prior else 0
+                bar = {**b, "t_close": b["t"] + timedelta(minutes=BAR_MIN)}
+                eng.on_bar(now, bar, rib, spy, quote)
+                meta["last_bar"] = b["t"].isoformat()
+                save(day, eng, meta)
+
+        spx = mkt.last("$SPX")
+        eng.on_tick(now, spx, quote if eng.s["phase"] == "IN_TRADE"
+                    or now.time() >= dtime(15, 55) else None)
+        save(day, eng, meta)
+        flush_mail(eng, meta, preview)
+        save(day, eng, meta)
+        if eng.s["closed"]:
+            break
+        time.sleep(TICK_S)
+
+    if eng.s["trades"]:
+        append_trades(eng)
+    flush_mail(eng, meta, preview)
+    save(day, eng, meta)
+    (STATE_DIR / f"done-{day.isoformat()}").write_text(now_et().isoformat())
+    log("session finished")
+    return 0
+
+
+def check() -> int:
+    """Read-only: today's map, the live ribbon and the ATM quote, printed."""
+    day = now_et().date()
+    mkt = Market()
+    lv, vix, last_day = build_map(mkt, day)
+    if not lv:
+        print("could not build levels")
+        return 1
+    print(f"daily bar used: {last_day}   prev close {lv['prev_close']:.2f}   "
+          f"ATR(14) {lv['atr']:.2f}   VIX {vix}")
+    for k in ("full", "786", "mid", "half", "gg", "trigger"):
+        print(f"  +{k:<8} {lv['levels'][k][0]:10.2f}")
+    print(f"  close     {lv['prev_close']:10.2f}")
+    for k in ("trigger", "gg", "half", "mid", "786", "full"):
+        print(f"  -{k:<8} {lv['levels'][k][1]:10.2f}")
+    if vix:
+        print(f"expected move +/-{sl.expected_move(lv['prev_close'], vix):.1f}")
+    bars = mkt.candles("$SPX", minutes=BAR_MIN, days=10)
+    print(f"10-min SPX bars: {len(bars)} (last {bars[-1]['t'] if bars else '-'})")
+    rib = sl.ribbon([b["close"] for b in bars]) if bars else None
+    if rib:
+        print("ribbon: " + ", ".join(f"{k}={v:.2f}" if isinstance(v, float) else f"{k}={v}"
+                                     for k, v in rib.items()))
+    spx = mkt.last("$SPX")
+    print(f"SPX last {spx}")
+    if spx:
+        k = int(round(spx / 5) * 5)
+        for side in ("CALL", "PUT"):
+            print(f"{side} {k}: {mkt.option(side, k, day)}")
+    import saty_mail
+    print(f"recipients configured: {len(saty_mail.recipients())}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--preview", action="store_true")
+    a = ap.parse_args()
+    if a.check:
+        return check()
+    try:
+        return run(preview=a.preview)
+    except Exception as e:                               # noqa: BLE001
+        import traceback
+        log(f"CRASH: {type(e).__name__}: {e}\n{traceback.format_exc()}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

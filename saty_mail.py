@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""
+saty_mail.py
+============
+Email for the SPX 0DTE paper bot. Gmail SMTP, stdlib only, per
+~/agents/EMAIL-HOWTO.md: credentials are READ IN PLACE from market-tracker's
+.env and never copied; send() never raises.
+
+RECIPIENTS ARE NOT IN THIS FILE. The repo is public. They live in
+~/.config/myTrading/saty_mail_to (one address per line or comma-separated),
+written on Pi 1 by the `saty_mail_to` ops verb, or in $SATY_MAIL_TO.
+Only SATY emails go to this list, never the account / token alerts.
+
+ONE THREAD PER DAY. Every email of a session carries the same subject and an
+In-Reply-To/References header pointing at the first, so Gmail stacks the
+day's step emails into one conversation. Each email repeats ALL steps so far,
+which is what the user asked for: "once step 22 if at all happens email will
+have all steps 1-22".
+"""
+from __future__ import annotations
+
+import os
+import re
+import smtplib
+import time
+from email.message import EmailMessage
+from email.utils import formataddr, make_msgid
+from pathlib import Path
+
+SUBJECT_PREFIX = "[from SATY-0DTE]"
+FROM_NAME = "SATY 0DTE paper bot"
+MAIL_TO_FILE = Path(os.getenv(
+    "SATY_MAIL_TO_FILE", Path.home() / ".config" / "myTrading" / "saty_mail_to"))
+
+MAIL_ENV_CANDIDATES = [
+    Path(os.environ["GMAIL_ENV_FILE"]) if os.environ.get("GMAIL_ENV_FILE") else None,
+    Path.home() / "agents" / "market-tracker" / ".env",
+    Path("/home/chakravarti/agents/market-tracker/.env"),
+    Path("/home/rchak007/agents/market-tracker/.env"),
+]
+
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+
+
+def parse_recipients(text: str) -> list[str]:
+    """Commas, spaces or newlines; invalid entries dropped; order kept;
+    duplicates removed (case-insensitive)."""
+    out, seen = [], set()
+    for tok in re.split(r"[,\s;]+", text or ""):
+        tok = tok.strip()
+        if tok and _EMAIL_RE.match(tok) and tok.lower() not in seen:
+            seen.add(tok.lower())
+            out.append(tok)
+    return out
+
+
+def recipients() -> list[str]:
+    env = os.getenv("SATY_MAIL_TO", "")
+    if env.strip():
+        return parse_recipients(env)
+    try:
+        return parse_recipients(MAIL_TO_FILE.read_text())
+    except OSError:
+        return []
+
+
+def _load_mail_env() -> dict:
+    path = next((c for c in MAIL_ENV_CANDIDATES
+                 if c and c.exists() and "GMAIL_APP_PASSWORD" in c.read_text()),
+                None)
+    values = {}
+    if path:
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                values[k.strip()] = v.strip().strip('"').strip("'")
+    for k, v in os.environ.items():
+        values.setdefault(k, v)          # file wins, env only fills gaps
+    return values
+
+
+def new_thread_id() -> str:
+    return make_msgid(domain="saty-0dte.local")
+
+
+def send(subject: str, body: str, *, to: list[str] | None = None,
+         thread_id: str | None = None, first: bool = False,
+         log=print) -> bool:
+    """Never raises. True only if every recipient got it.
+
+    first=True: this message IS the thread root (Message-ID = thread_id).
+    Otherwise it replies into thread_id.
+    """
+    to = to if to is not None else recipients()
+    env = _load_mail_env()
+    address = env.get("GMAIL_ADDRESS", "")
+    password = env.get("GMAIL_APP_PASSWORD", "").replace(" ", "")
+    if not to:
+        log("saty mail: no recipients (queue `saty_mail_to` on the ops sheet)")
+        return False
+    if not address or not password:
+        log("saty mail: missing Gmail credentials")
+        return False
+    if not subject.startswith(SUBJECT_PREFIX):
+        subject = f"{SUBJECT_PREFIX} {subject}"
+    try:
+        server = smtplib.SMTP("smtp.gmail.com", 587, timeout=20)
+    except Exception as e:                               # noqa: BLE001
+        log(f"saty mail: SMTP connect failed: {e}")
+        return False
+    ok = True
+    with server:
+        try:
+            server.starttls()
+            server.login(address, password)
+        except Exception as e:                           # noqa: BLE001
+            log(f"saty mail: SMTP login failed: {e}")
+            return False
+        for i, rcpt in enumerate(to):
+            if i:
+                time.sleep(2)
+            msg = EmailMessage()
+            msg["Subject"], msg["To"] = subject, rcpt
+            msg["From"] = formataddr((FROM_NAME, address))
+            if thread_id:
+                if first:
+                    msg["Message-ID"] = thread_id
+                else:
+                    msg["Message-ID"] = new_thread_id()
+                    msg["In-Reply-To"] = thread_id
+                    msg["References"] = thread_id
+            msg.set_content(body)
+            try:
+                server.send_message(msg)
+                log(f"saty mail: sent to {rcpt}")
+            except Exception as e:                       # noqa: BLE001
+                log(f"saty mail: send to {rcpt} failed: {e}")
+                ok = False
+    return ok

@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""
+test_saty.py
+============
+The SPX 0DTE paper bot, end to end with no broker: levels math, the step
+machine on scripted days, the email body, and a JSON restart.
+
+    .venv/bin/python test_saty.py
+"""
+import json
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import saty_levels as sl
+import saty_engine as se
+from saty_engine import Engine
+
+ET = ZoneInfo("America/New_York")
+DAY = datetime(2026, 12, 7, tzinfo=ET)
+
+
+def at(h, m, s=0):
+    return DAY.replace(hour=0, minute=0, second=0) + timedelta(hours=h, minutes=m, seconds=s)
+
+
+# Monday's real map: Fri close 7,297.07, ATR 130.61 (computed 2026-12-06).
+LV = {"prev_close": 7297.07, "atr": 130.61,
+      "levels": {k: (7297.07 + f * 130.61, 7297.07 - f * 130.61)
+                 for k, f in sl.FIBS.items()}}
+CT = LV["levels"]["trigger"][0]      # 7327.89
+MID = LV["levels"]["mid"][0]         # 7377.79
+FULL = LV["levels"]["full"][0]       # 7427.68
+
+
+def rib(close, bull=True, spread=12.0, ema8=None):
+    e8 = ema8 if ema8 is not None else close - 4
+    sign = 1 if bull else -1
+    return {"close": close, "ema8": e8, "ema13": e8 - sign, "ema21": e8 - 3 * sign,
+            "ema34": e8 - spread * sign, "ema48": e8 - 15 * sign,
+            "bull": bull, "bear": not bull, "fast_bull": bull, "slow_bull": bull,
+            "conviction": "bull" if bull else "bear",
+            "stable_bull": bull, "stable_bear": not bull,
+            "spread": spread * sign}
+
+
+def bar(h, m, o, hi, lo, c):
+    return {"t_close": at(h, m), "open": o, "high": hi, "low": lo, "close": c}
+
+
+class FakeOption:
+    """Option mid moves 0.5 per SPX point from wherever we set it."""
+    def __init__(self, mid):
+        self.mid = mid
+
+    def __call__(self, side, strike):
+        return {"symbol": f"SPXW  261207{side[0]}0{strike}000", "bid": self.mid - .1,
+                "ask": self.mid + .1, "mid": self.mid}
+
+
+def fresh(vix=21.67, half_prev=False, news=()):
+    e = Engine()
+    e.premarket(at(9, 0), LV, vix, sl.expected_move(LV["prev_close"], vix),
+                half_prev, list(news))
+    return e
+
+
+def nums(e):
+    return [s["n"] for s in e.s["steps"]]
+
+
+# ── levels ──────────────────────────────────────────────────────────────
+def test_atr_constant_range():
+    daily = [{"high": 110, "low": 100, "close": 105} for _ in range(30)]
+    lv = sl.atr_levels(daily)
+    assert abs(lv["atr"] - 10) < 1e-9
+    assert abs(lv["levels"]["trigger"][0] - (105 + 2.36)) < 1e-9
+    assert abs(lv["levels"]["full"][1] - 95) < 1e-9
+
+
+def test_atr_uses_gaps_true_range():
+    daily = [{"high": 101, "low": 99, "close": 100}] * 15 + \
+            [{"high": 121, "low": 119, "close": 120}]   # 20-pt gap up
+    tr = sl.true_ranges(daily)
+    assert tr[-1] == 21, "true range must include the gap from the prior close"
+
+
+def test_ema_is_sma_seeded():
+    v = sl.ema_series([1, 2, 3, 4, 5], 3)
+    assert v[:2] == [None, None] and v[2] == 2
+    assert abs(v[3] - (0.5 * 4 + 0.5 * 2)) < 1e-12
+
+
+def test_ribbon_stacks_on_a_steady_rise():
+    r = sl.ribbon([100 + i * 0.5 for i in range(120)])
+    assert r["bull"] and r["stable_bull"] and r["conviction"] == "bull"
+    assert r["spread"] > 0
+
+
+def test_volume_flat_bar_is_even():
+    v = sl.volume_split({"high": 5, "low": 5, "close": 5, "volume": 100})
+    assert v["buy_pct"] == 50
+    v = sl.volume_split({"high": 10, "low": 0, "close": 8, "volume": 100})
+    assert abs(v["buy_pct"] - 80) < 1e-9 and v["buyers_win"]
+
+
+# ── premarket ───────────────────────────────────────────────────────────
+def test_premarket_writes_steps_1_to_3():
+    e = fresh()
+    assert nums(e) == [1, 2, 3]
+    assert "7,327.89" in e.s["steps"][0]["text"]
+    assert not e.s["half_size"]
+
+
+def test_half_size_hysteresis():
+    assert fresh(vix=29).s["half_size"]
+    assert fresh(vix=26, half_prev=True).s["half_size"], "24-28 keeps yesterday's"
+    assert not fresh(vix=26, half_prev=False).s["half_size"]
+    assert not fresh(vix=23.9, half_prev=True).s["half_size"]
+    assert fresh(vix=20, news=["08:30 ET CPI"]).s["half_size"], "news day = half"
+
+
+# ── a full winning CALL day ─────────────────────────────────────────────
+def test_call_day_runs_every_step_in_order():
+    e = fresh()
+    opt = FakeOption(15.0)
+    e.on_tick(at(9, 45, 5), 7310.0)                       # step 4
+    assert nums(e)[-1] == 4
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7335, 7312, 7333), rib(7333), None, opt)
+    assert [5, 6, 7, 8, 9, 10, 11] == nums(e)[4:]
+    assert e.s["phase"] == "ARMED"
+    # Pullback: low tags the 8 EMA, close still above the trigger.
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7334, 7336, 7329, 7332),
+             rib(7332, ema8=7330), None, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    t = e.s["trades"][0]
+    assert t["strike"] == 7330 and t["entry"] == 15.0
+    assert {13, 14, 15, 16} <= set(nums(e))
+    # 61.8% touched: 1 contract -> stop to entry, keep running.
+    opt.mid = 37.0
+    e.on_tick(at(11, 0), MID + 0.5, opt)
+    assert t["trimmed"] and t["stop_opt"] == 15.0
+    # +1 ATR -> runner exit.
+    opt.mid = 62.0
+    e.on_tick(at(12, 0), FULL + 1, opt)
+    assert t["exit"] == 62.0 and t["pnl"] == (62 - 15) * 100
+    assert e.s["phase"] == "WAIT"
+    e.on_tick(at(15, 55, 5), 7420.0)
+    e.on_tick(at(16, 0, 5), 7420.0)
+    assert nums(e)[-3:] == [20, 21, 22] and e.s["closed"]
+
+
+def test_failed_confirmation_is_logged_once_not_every_bar():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7310.0)
+    for m in (50,):
+        e.on_bar(at(9, m, 20), bar(9, m, 7320, 7335, 7318, 7333),
+                 rib(7333, bull=False), None)
+    first = len(e.s["steps"])
+    assert e.s["steps"][-1]["n"] == 12 and "step 6" in e.s["steps"][-1]["text"]
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7333, 7338, 7330, 7335),
+             rib(7335, bull=False), None)
+    assert len(e.s["steps"]) == first, "same failure must not re-email"
+
+
+def test_option_stop_minus_50():
+    e = fresh()
+    opt = FakeOption(14.0)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7335, 7312, 7333), rib(7333), None, opt)
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7334, 7336, 7329, 7332),
+             rib(7332, ema8=7330), None, opt)
+    opt.mid = 6.9
+    e.on_tick(at(10, 20), 7315.0, opt)
+    t = e.s["trades"][0]
+    assert t["pnl"] < 0 and "-50%" in t["why"]
+    assert e.s["steps"][-1]["n"] == 16
+
+
+def test_two_losses_end_the_day():
+    e = fresh()
+    opt = FakeOption(14.0)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    for h, m in ((9, 50), (10, 50)):
+        opt.mid = 14.0
+        e.on_bar(at(h, m, 20), bar(h, m, 7315, 7335, 7312, 7333), rib(7333), None, opt)
+        m2 = m + 10
+        e.on_bar(at(h, m2, 20), bar(h, m2, 7334, 7336, 7329, 7332),
+                 rib(7332, ema8=7330), None, opt)
+        assert e.s["phase"] == "IN_TRADE"
+        opt.mid = 6.0
+        e.on_tick(at(h, m2 + 5), 7315.0, opt)
+        # back inside the box so the next trigger can fire
+        e.on_bar(at(h, m2 + 10, 20), bar(h, m2 + 10, 7320, 7322, 7300, 7310),
+                 rib(7310), None, opt)
+    assert e.s["phase"] == "NO_MORE"
+    assert any(s["n"] == 22 and "NO MORE" in s["text"] for s in e.s["steps"])
+
+
+def test_runaway_without_pullback_is_cancelled_not_chased():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7335, 7312, 7333), rib(7333), None)
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7340, 7385, 7370, 7380),
+             rib(7380, ema8=7340), None)
+    assert e.s["phase"] == "WAIT" and e.s["missed"] == "CALL"
+    assert "Missed" in e.s["steps"][-1]["text"]
+
+
+def test_no_entries_after_3pm():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(15, 0, 20), bar(15, 0, 7315, 7335, 7312, 7333), rib(7333), None)
+    assert e.s["phase"] == "NO_MORE"
+
+
+def test_state_survives_json_restart():
+    e = fresh()
+    opt = FakeOption(15.0)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7335, 7312, 7333), rib(7333), None, opt)
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7334, 7336, 7329, 7332),
+             rib(7332, ema8=7330), None, opt)
+    e2 = Engine(json.loads(json.dumps(e.s)))
+    opt.mid = 7.0
+    e2.on_tick(at(10, 30), 7318.0, opt)
+    assert e2.s["trades"][0]["exit"] == 7.0, "restart must keep managing the trade"
+
+
+def test_email_body_carries_every_step():
+    import saty_bot
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7310.0)
+    subj, body = saty_bot.render(e.s)
+    assert "Mon Dec 07" in subj
+    assert body.startswith("LATEST: Step 4")
+    for n in (1, 2, 3, 4):
+        assert f"Step  {n}" in body
+    assert "06:45 PT" in body and "PAPER TRADING ONLY" in body
+
+
+def test_recipients_parse_and_never_in_code():
+    import saty_mail
+    got = saty_mail.parse_recipients("a@x.com, b@y.org\nbad-entry  A@x.com")
+    assert got == ["a@x.com", "b@y.org"]
+    src = open(saty_mail.__file__).read() + open("saty_bot.py").read()
+    assert "@gmail.com" not in src, "addresses belong on Pi 1, not in a public repo"
+
+
+def test_no_order_endpoint_anywhere():
+    for f in ("saty_bot.py", "saty_engine.py", "saty_levels.py"):
+        src = open(f).read()
+        for bad in ("place_order", "order_place", "replace_order", "cancel_order"):
+            assert bad not in src, f"{f} mentions {bad}"
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in fns:
+        fn()
+        print(f"  ok  {fn.__name__}")
+    print(f"\n{len(fns)} passed")
