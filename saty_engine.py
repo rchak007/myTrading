@@ -200,6 +200,14 @@ class Engine:
         if t >= SESSION_END and not s["closed"]:
             self.close_day(now)
 
+    def note_range(self, bar: dict):
+        """Catch-up bar: widen the day's high/low only, no signals."""
+        s = self.s
+        for k in ("high", "low"):
+            v = float(bar[k])
+            s["day_high"] = v if s["day_high"] is None else max(s["day_high"], v)
+            s["day_low"] = v if s["day_low"] is None else min(s["day_low"], v)
+
     # ── every CLOSED 10-minute SPX bar ───────────────────────────────────
     def on_bar(self, now: datetime, bar: dict, rib: dict | None,
                spy: dict | None, quote=None):

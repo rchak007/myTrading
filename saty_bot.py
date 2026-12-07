@@ -60,7 +60,8 @@ TICK_S = 30
 BAR_MIN = 10
 BAR_SETTLE_S = 20
 OPEN, CLOSE = dtime(9, 30), dtime(16, 0)
-NO_SESSION_BY = dtime(9, 55)   # no bar for today by then -> holiday
+NO_SESSION_BY = dtime(10, 30)  # bars come back, none for today by then -> holiday
+HOLIDAY_TEXT = "No SPX session today (holiday or data outage). Done."
 
 
 def now_et() -> datetime:
@@ -91,14 +92,20 @@ class Market:
         self.raw = _raw_client(self.wrapper)
 
     def candles(self, symbol: str, *, minutes: int | None, days: int) -> list[dict]:
+        # endDate MUST be given: without it Schwab ends the series at the
+        # PREVIOUS business day's close, so today's bars never show up
+        # (2026-12-07: the bot saw no bars and called it a holiday). Same
+        # finding and same epoch-ms form as order_engine.py's daily fetch.
+        end = int(time.time() * 1000)
         try:
             if minutes:
                 r = self.raw.price_history(symbol, periodType="day", period=days,
                                            frequencyType="minute", frequency=minutes,
-                                           needExtendedHoursData=False)
+                                           endDate=end, needExtendedHoursData=False)
             else:
                 r = self.raw.price_history(symbol, periodType="year", period=1,
-                                           frequencyType="daily", frequency=1)
+                                           frequencyType="daily", frequency=1,
+                                           endDate=end)
             body = r.json() if hasattr(r, "json") else r
             out = []
             for c in (body or {}).get("candles") or []:
@@ -291,11 +298,38 @@ def flush_mail(eng: Engine, meta: dict, preview: bool):
         meta["thread"] = None        # root never went out; next one becomes root
 
 
+def undo_false_holiday(day: date) -> bool:
+    """If today ended ONLY because of the 'no SPX session' rule while the
+    market is open, drop that Done, clear the done marker and note the
+    restart as a step (so the next email tells everyone). Trades untouched."""
+    p = state_path(day)
+    if not p.exists():
+        return False
+    d = json.loads(p.read_text())
+    eng, meta = Engine(d["engine"]), d["meta"]
+    steps = eng.s["steps"]
+    if not steps or steps[-1]["n"] != 22 or steps[-1]["text"] != HOLIDAY_TEXT:
+        return False
+    if eng.s["trades"]:
+        return False
+    steps.pop()
+    eng.s["closed"] = False
+    meta["emailed"] = min(meta["emailed"], len(steps))
+    eng.step(4, now_et(), "RESTARTED. The 'no SPX session / Done' email was a "
+             "bot data bug (Schwab sent bars only up to Friday), not a holiday. "
+             "Fixed; watching again.", title="Restarted")
+    save(day, eng, meta)
+    (STATE_DIR / f"done-{day.isoformat()}").unlink(missing_ok=True)
+    log("undid a false 'no session' Done; resuming")
+    return True
+
+
 def run(preview: bool = False) -> int:
     day = now_et().date()
     if day.weekday() >= 5:
         log("weekend - nothing to do")
         return 0
+    undo_false_holiday(day)
     if (STATE_DIR / f"done-{day.isoformat()}").exists():
         log("already done for today")
         return 0
@@ -336,11 +370,26 @@ def run(preview: bool = False) -> int:
             spx_bars = mkt.candles("$SPX", minutes=BAR_MIN, days=10)
             closed = [b for b in spx_bars if b["t"] + timedelta(minutes=BAR_MIN) <= now]
             today = [b for b in closed if b["t"].date() == day]
-            if not today and now.time() >= NO_SESSION_BY:
-                log("no SPX bars for today by 9:55 ET - market holiday?")
-                eng.step(22, now, "No SPX session today (holiday or data outage). Done.")
+            if not spx_bars:
+                log("price_history returned nothing - retrying next tick")
+            elif not today and now.time() >= NO_SESSION_BY:
+                log(f"no SPX bars for today by {NO_SESSION_BY:%H:%M} ET - holiday")
+                eng.step(22, now, HOLIDAY_TEXT)
                 eng.s["closed"] = True
                 break
+            # Late start / restart: bars that closed long ago only feed the
+            # day's range; signals come from the newest bar, so a stale
+            # trigger can't open a trade at today's price.
+            fresh = [b for b in today
+                     if not (last_bar and b["t"] <= datetime.fromisoformat(last_bar))]
+            stale = [b for b in fresh[:-1]
+                     if b["t"] + timedelta(minutes=2 * BAR_MIN) < now]
+            for b in stale:
+                eng.note_range(b)
+                meta["last_bar"] = b["t"].isoformat()
+            if stale:
+                log(f"catch-up: {len(stale)} old bar(s) used for the range only")
+                last_bar = meta["last_bar"]
             spy_bars = {b["t"]: b for b in mkt.candles("SPY", minutes=BAR_MIN, days=2)}
             for b in today:
                 if last_bar and b["t"] <= datetime.fromisoformat(last_bar):

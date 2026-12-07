@@ -872,6 +872,12 @@ def _saty_launch(force: bool = False) -> tuple[int, str]:
     if (SATY_DIR / "disabled").exists() and not force:
         return 0, "SATY bot is OFF (saty_on to enable)"
     if (SATY_DIR / f"done-{today}").exists():
+        try:                 # a false 'no session' Done is undone, then we launch
+            import saty_bot
+            saty_bot.undo_false_holiday(saty_bot.now_et().date())
+        except Exception as e:                           # noqa: BLE001
+            print(f"saty: undo check failed: {type(e).__name__}: {e}")
+    if (SATY_DIR / f"done-{today}").exists():
         return 0, "SATY bot already finished today's session"
     for tool in ("setsid", "flock"):
         if not shutil.which(tool):

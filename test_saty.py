@@ -306,6 +306,50 @@ def test_recipients_parse_and_never_in_code():
     assert "@gmail.com" not in src, "addresses belong on Pi 1, not in a public repo"
 
 
+def test_false_holiday_is_undone_and_emailed():
+    """2026-12-07: Schwab returned bars only to Friday, the bot wrote the
+    'no session' Done at 9:55. The fix must undo it and email a restart note."""
+    import tempfile
+    from pathlib import Path
+    import saty_bot
+    old = saty_bot.STATE_DIR
+    saty_bot.STATE_DIR = Path(tempfile.mkdtemp())
+    try:
+        day = at(9, 45).date()
+        e = fresh()
+        e.on_tick(at(9, 45, 5), 7249.3)
+        e.step(22, at(9, 55), saty_bot.HOLIDAY_TEXT)
+        e.s["closed"] = True
+        meta = {"emailed": len(e.s["steps"]), "thread": "<x@y>", "last_bar": None}
+        saty_bot.save(day, e, meta)
+        (saty_bot.STATE_DIR / f"done-{day.isoformat()}").write_text("x")
+
+        assert saty_bot.undo_false_holiday(day)
+        e2, meta2 = saty_bot.load(day)
+        assert not e2.s["closed"]
+        assert [s["n"] for s in e2.s["steps"]] == [1, 2, 3, 4, 4]
+        assert "RESTARTED" in e2.s["steps"][-1]["text"]
+        assert len(e2.s["steps"]) > meta2["emailed"], "the restart must be emailed"
+        assert not (saty_bot.STATE_DIR / f"done-{day.isoformat()}").exists()
+        assert not saty_bot.undo_false_holiday(day), "only once"
+    finally:
+        saty_bot.STATE_DIR = old
+
+
+def test_catch_up_bar_widens_range_without_signals():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7300.0)
+    before = len(e.s["steps"])
+    e.note_range(bar(9, 50, 7300, 7400, 7200, 7390))     # far past the call trigger
+    assert e.s["day_high"] == 7400 and e.s["day_low"] == 7200
+    assert len(e.s["steps"]) == before and e.s["phase"] == "WAIT"
+
+
+def test_price_history_always_sends_end_date():
+    src = open("saty_bot.py").read()
+    assert src.count("endDate=end") == 2, "without endDate Schwab stops at the prior day"
+
+
 def test_no_order_endpoint_anywhere():
     for f in ("saty_bot.py", "saty_engine.py", "saty_levels.py"):
         src = open(f).read()
