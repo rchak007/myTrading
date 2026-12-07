@@ -54,8 +54,11 @@ TIME_STOP_MIN = 60          # not working in 60 minutes -> out
 MAX_TRADES = 2
 MAX_LOSSES = 2
 STRIKE_STEP = 5             # "nearest $5 strike"
-HOLD_EVERY_MIN = 30         # "holding" update while in a trade, at most this often...
-                            # ...plus whenever the lean flips profit <-> loss
+HOLD_EVERY_MIN = 10         # "holding" update while in a trade: every closed bar
+                            # (and whenever the lean flips profit <-> loss)
+STATUS_EVERY_BAR = True     # user, 2026-12-07: "running email at every state" -
+                            # every closed 10-min bar gets a status line even
+                            # when no numbered step fires
 
 # Playbook p. 19: share of Golden Gate (38.2%) crosses that reached 61.8% the
 # same day, by the hour of the cross (SPX 2015-2026). Used only to TELL the
@@ -199,6 +202,39 @@ class Engine:
     # ── every CLOSED 10-minute SPX bar ───────────────────────────────────
     def on_bar(self, now: datetime, bar: dict, rib: dict | None,
                spy: dict | None, quote=None):
+        before = len(self.s["steps"])
+        self._on_bar(now, bar, rib, spy, quote)
+        if STATUS_EVERY_BAR and len(self.s["steps"]) == before and rib:
+            self._status(now, bar, rib)
+
+    def _status(self, now, bar, rib):
+        """The running line for a bar where no numbered step fired, so every
+        10 minutes says where things stand. WAIT -> step 4, ARMED -> 11."""
+        s = self.s
+        if not s["watching"] or s["phase"] not in ("WAIT", "ARMED"):
+            return
+        c = float(bar["close"])
+        ct, pt = self.lv("trigger", "CALL"), self.lv("trigger", "PUT")
+        trend = "UP" if rib["bull"] else "DOWN" if rib["bear"] else "MIXED (chop)"
+        if s["phase"] == "WAIT":
+            self.step(4, now,
+                      f"Watching. 10-min close {_f(c)}. CALL trigger {_f(ct)} "
+                      f"({_f(ct - c, 1)} away), PUT trigger {_f(pt)} "
+                      f"({_f(c - pt, 1)} away). Ribbon {trend}; 8/21/34 EMA "
+                      f"{_f(rib['ema8'])}/{_f(rib['ema21'])}/{_f(rib['ema34'])}. "
+                      f"ATR used {self.atr_used():.0%}.", title="Watching")
+        else:
+            side = s["side"]
+            gap = (c - rib["ema8"]) * SIDE_SIGN[side]
+            self.step(11, now,
+                      f"Armed {side}, waiting for the pullback. 10-min close {_f(c)}, "
+                      f"8 EMA {_f(rib['ema8'])} ({_f(gap, 1)} pts away; tolerance "
+                      f"{_f(PULLBACK_TOL_ATR * s['atr'], 1)}). Cancels if it closes "
+                      f"back past {_f(self.lv('trigger', side))} or runs to 61.8% "
+                      f"{_f(self.lv('mid', side))}.", title="Armed")
+
+    def _on_bar(self, now: datetime, bar: dict, rib: dict | None,
+                spy: dict | None, quote=None):
         s = self.s
         if s["phase"] in ("PREMARKET", "NO_MORE", "CLOSED") or rib is None:
             return
