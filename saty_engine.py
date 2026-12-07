@@ -132,7 +132,7 @@ class Engine:
 
     # ── steps 1-3: before the open ───────────────────────────────────────
     def premarket(self, now: datetime, lv: dict, vix: float, exp_move: float,
-                  half_prev: bool, news: list[str]):
+                  half_prev: bool, news: list[str], news_note: str = ""):
         s = self.s
         s["date"] = now.date().isoformat()
         s["levels"] = {k: list(v) for k, v in lv["levels"].items()}
@@ -159,11 +159,12 @@ class Engine:
                      else "normal."))
         if news:
             self.step(3, now, "NEWS TODAY: " + "; ".join(news)
-                      + ". No entries near it; half size.")
+                      + ". No entries near it; half size."
+                      + (f" ({news_note})" if news_note else ""))
             s["half_size"] = True
         else:
-            self.step(3, now, "No news listed in saty_news.csv for today. "
-                      "(Check bls.gov / federalreserve.gov if unsure.)")
+            self.step(3, now, "No big news today (FOMC, CPI, PPI, jobs, PCE, GDP)."
+                      + (f" {news_note}." if news_note else ""))
         s["phase"] = "WAIT"
 
     # ── every tick (about every 30 s) ────────────────────────────────────

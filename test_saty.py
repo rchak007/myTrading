@@ -350,6 +350,22 @@ def test_price_history_always_sends_end_date():
     assert src.count("endDate=end") == 2, "without endDate Schwab stops at the prior day"
 
 
+def test_fomc_decision_day_is_last_meeting_day():
+    import saty_news
+    from datetime import date
+    html = ('<h4>2026 FOMC Meetings</h4>'
+            '<div class="fomc-meeting__month"><strong>December</strong></div>'
+            '<div class="fomc-meeting__date">8-9*</div>'
+            '<div class="fomc-meeting__month"><strong>Jan/Feb</strong></div>'
+            '<div class="fomc-meeting__date">31-1</div>'
+            '<div class="fomc-meeting__month"><strong>August</strong></div>'
+            '<div class="fomc-meeting__date">22 (notation vote)</div>')
+    got = saty_news.parse_fomc(html)
+    assert date(2026, 12, 9) in got and date(2026, 12, 8) not in got
+    assert date(2026, 2, 1) in got
+    assert not any(d.month == 8 for d in got), "notation votes are not meetings"
+
+
 def test_no_order_endpoint_anywhere():
     for f in ("saty_bot.py", "saty_engine.py", "saty_levels.py"):
         src = open(f).read()

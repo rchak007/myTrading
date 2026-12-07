@@ -22,7 +22,6 @@ from __future__ import annotations
 import os
 import re
 import smtplib
-import time
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
@@ -145,7 +144,19 @@ def send(subject: str, body: str, *, to: list[str] | None = None,
     except Exception as e:                               # noqa: BLE001
         log(f"saty mail: SMTP connect failed: {e}")
         return False
-    ok = True
+    # ONE message, everyone on the To line, so each person can see who
+    # else got it (the user asked 2026-12-07).
+    msg = EmailMessage()
+    msg["Subject"], msg["To"] = subject, ", ".join(to)
+    msg["From"] = formataddr((FROM_NAME, address))
+    if thread_id:
+        if first:
+            msg["Message-ID"] = thread_id
+        else:
+            msg["Message-ID"] = new_thread_id()
+            msg["In-Reply-To"] = thread_id
+            msg["References"] = thread_id
+    msg.set_content(body)
     with server:
         try:
             server.starttls()
@@ -153,24 +164,12 @@ def send(subject: str, body: str, *, to: list[str] | None = None,
         except Exception as e:                           # noqa: BLE001
             log(f"saty mail: SMTP login failed: {e}")
             return False
-        for i, rcpt in enumerate(to):
-            if i:
-                time.sleep(2)
-            msg = EmailMessage()
-            msg["Subject"], msg["To"] = subject, rcpt
-            msg["From"] = formataddr((FROM_NAME, address))
-            if thread_id:
-                if first:
-                    msg["Message-ID"] = thread_id
-                else:
-                    msg["Message-ID"] = new_thread_id()
-                    msg["In-Reply-To"] = thread_id
-                    msg["References"] = thread_id
-            msg.set_content(body)
-            try:
-                server.send_message(msg)
-                log(f"saty mail: sent to {rcpt}")
-            except Exception as e:                       # noqa: BLE001
-                log(f"saty mail: send to {rcpt} failed: {e}")
-                ok = False
+        try:
+            refused = server.send_message(msg) or {}
+        except Exception as e:                           # noqa: BLE001
+            log(f"saty mail: send failed: {e}")
+            return False
+    for rcpt in to:
+        log(f"saty mail: {'REFUSED' if rcpt in refused else 'sent to'} {rcpt}")
+    ok = not refused
     return ok

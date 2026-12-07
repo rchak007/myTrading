@@ -55,7 +55,6 @@ ET = ZoneInfo("America/New_York")
 PT = ZoneInfo("America/Los_Angeles")
 STATE_DIR = Path(os.getenv("MYTRADING_STATE_DIR",
                            Path.home() / ".local" / "state" / "myTrading")) / "saty"
-NEWS_FILE = HERE / "saty_news.csv"
 TICK_S = 30
 BAR_MIN = 10
 BAR_SETTLE_S = 20
@@ -156,14 +155,15 @@ class Market:
 
 
 # ── premarket inputs ────────────────────────────────────────────────────
-def news_for(day: date) -> list[str]:
-    """saty_news.csv rows: date,time_et,event (hand-kept; blank by default)."""
+def news_for(day: date) -> tuple[list[str], str]:
+    """Official calendars (saty_news.py): FOMC from federalreserve.gov,
+    CPI/PPI/jobs/PCE/GDP from FRED. Never raises."""
     try:
-        rows = list(csv.DictReader(NEWS_FILE.open()))
-    except OSError:
-        return []
-    return [f"{r.get('time_et', '').strip()} ET {r.get('event', '').strip()}"
-            for r in rows if (r.get("date") or "").strip() == day.isoformat()]
+        import saty_news
+        return saty_news.news_today(day, log=log)
+    except Exception as e:                               # noqa: BLE001
+        log(f"news lookup failed: {type(e).__name__}: {e}")
+        return [], "COULD NOT CHECK the news calendars"
 
 
 def previous_half_size(day: date) -> bool:
@@ -344,7 +344,7 @@ def run(preview: bool = False) -> int:
         log(f"map from daily bar {last_day}: prev close {lv['prev_close']:.2f} "
             f"ATR {lv['atr']:.2f} VIX {vix:.2f}")
         eng.premarket(now_et(), lv, vix, sl.expected_move(lv["prev_close"], vix),
-                      previous_half_size(day), news_for(day))
+                      previous_half_size(day), *news_for(day))
         eng.s["history"] = paper_history()
         save(day, eng, meta)
         flush_mail(eng, meta, preview)
