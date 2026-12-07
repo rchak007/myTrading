@@ -160,7 +160,7 @@ def _in_call_trade(entry=15.0):
     return e, opt
 
 
-def test_holding_scorecard_every_bar_and_on_lean_flip():
+def test_holding_line_only_when_lean_flips():
     e, opt = _in_call_trade()
     holds = lambda: [x for x in e.s["steps"] if x.get("title") == "Holding"]
     opt.mid = 18.0
@@ -170,14 +170,14 @@ def test_holding_scorecard_every_bar_and_on_lean_flip():
     h = holds()[0]["text"]
     assert "Leaning PROFIT" in h and "+$300" in h and "61.8%" in h
     assert "Golden Gate" not in h          # 7342 hasn't crossed GG 7346.96 yet
-    # Every closed bar gets its own holding line now.
+    # Still profit 10 minutes later: no new line, so no extra email.
     e.on_bar(at(10, 20, 20), bar(10, 20, 7342, 7350, 7338, 7348), rib(7348), None, opt)
-    assert len(holds()) == 2
+    assert len(holds()) == 1
     # Lean flips to LOSS -> immediate update.
     opt.mid = 13.0
     e.on_tick(at(10, 25), 7333.0, opt)
     e.on_bar(at(10, 30, 20), bar(10, 30, 7348, 7349, 7330, 7334), rib(7334), None, opt)
-    assert len(holds()) == 3 and "Leaning LOSS" in holds()[-1]["text"]
+    assert len(holds()) == 2 and "Leaning LOSS" in holds()[-1]["text"]
 
 
 def test_holding_quotes_golden_gate_odds():
@@ -209,22 +209,17 @@ def test_failed_confirmation_is_logged_once_not_every_bar():
     assert e.s["steps"][-1]["n"] == 12 and "step 6" in e.s["steps"][-1]["text"]
     e.on_bar(at(10, 0, 20), bar(10, 0, 7333, 7338, 7330, 7335),
              rib(7335, bull=False), None)
-    new = e.s["steps"][first:]
-    assert [x.get("title") for x in new] == ["Watching"], \
-        "same failure is not re-logged; only the running Watching line"
+    assert len(e.s["steps"]) == first, "same failure must not re-email"
 
 
-def test_every_bar_gets_a_running_line():
+def test_quiet_bars_send_nothing():
+    """Emails go out only when a step happens - no timed status lines."""
     e = fresh()
     e.on_tick(at(9, 45, 5), 7310.0)
-    e.on_bar(at(9, 50, 20), bar(9, 50, 7305, 7312, 7300, 7308), rib(7308), None)
-    e.on_bar(at(10, 0, 20), bar(10, 0, 7308, 7315, 7304, 7311), rib(7311), None)
-    w = [x for x in e.s["steps"] if x.get("title") == "Watching"]
-    assert len(w) == 2 and "CALL trigger 7,327.89 (16.9 away)" in w[-1]["text"]
-    e.on_bar(at(10, 10, 20), bar(10, 10, 7315, 7345, 7314, 7333), rib(7333, ema8=7310), None)
-    assert e.s["phase"] == "ARMED"
-    e.on_bar(at(10, 20, 20), bar(10, 20, 7340, 7350, 7340, 7345), rib(7345, ema8=7320), None)
-    assert e.s["steps"][-1].get("title") == "Armed"
+    n = len(e.s["steps"])
+    for m in (50, 60, 70, 80):
+        e.on_bar(at(9, m, 20), bar(9, m, 7305, 7312, 7300, 7308), rib(7308), None)
+    assert len(e.s["steps"]) == n
 
 
 def test_option_stop_minus_50():

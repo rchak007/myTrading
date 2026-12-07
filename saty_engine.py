@@ -54,11 +54,12 @@ TIME_STOP_MIN = 60          # not working in 60 minutes -> out
 MAX_TRADES = 2
 MAX_LOSSES = 2
 STRIKE_STEP = 5             # "nearest $5 strike"
-HOLD_EVERY_MIN = 10         # "holding" update while in a trade: every closed bar
-                            # (and whenever the lean flips profit <-> loss)
-STATUS_EVERY_BAR = True     # user, 2026-12-07: "running email at every state" -
-                            # every closed 10-min bar gets a status line even
-                            # when no numbered step fires
+# EMAIL ONLY WHEN A STEP HAPPENS. User, 2026-12-07: "why would you send 40
+# email?? ... just send when you add next steps". So no timed status lines:
+# a Holding line is written only when an open trade's lean FLIPS between
+# profit and loss (a real change of state), never on a clock.
+HOLD_EVERY_MIN = None       # None = no time-based holding updates
+STATUS_EVERY_BAR = False    # True = a Watching/Armed line on every closed bar
 
 # Playbook p. 19: share of Golden Gate (38.2%) crosses that reached 61.8% the
 # same day, by the hour of the cross (SPX 2015-2026). Used only to TELL the
@@ -482,7 +483,7 @@ class Engine:
         return "PROFIT" if mid > tr["entry"] else ("LOSS" if mid < tr["entry"] else "FLAT")
 
     def _holding(self, now, spx, rib):
-        """Every HOLD_EVERY_MIN, or when the lean flips, write where the
+        """When the lean flips (or every HOLD_EVERY_MIN if set), write where the
         trade stands: unrealised P&L, distance to stop and targets, and which
         way it is leaning. Answers "would this end in profit or loss?" with
         the numbers rather than a guess."""
@@ -491,9 +492,10 @@ class Engine:
         side = tr["side"]
         lean = self.lean(tr)
         last = tr.get("hold_at")
-        due = (last is None
-               or now - datetime.fromisoformat(last) >= timedelta(minutes=HOLD_EVERY_MIN)
-               or lean.split()[0] != (tr.get("hold_lean") or "").split(" ")[0])
+        flipped = lean.split()[0] != (tr.get("hold_lean") or "FLAT").split()[0]
+        timed = (HOLD_EVERY_MIN is not None and last is not None and
+                 now - datetime.fromisoformat(last) >= timedelta(minutes=HOLD_EVERY_MIN))
+        due = flipped or timed
         if not due:
             return
         tr["hold_at"], tr["hold_lean"] = _t(now), lean
