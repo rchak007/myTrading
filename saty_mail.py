@@ -27,7 +27,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
 
-SUBJECT_PREFIX = "[from SATY-0DTE]"
+SUBJECT_PREFIX = "[from SATY TRADING]"
 FROM_NAME = "SATY 0DTE paper bot"
 MAIL_TO_FILE = Path(os.getenv(
     "SATY_MAIL_TO_FILE", Path.home() / ".config" / "myTrading" / "saty_mail_to"))

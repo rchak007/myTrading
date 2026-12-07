@@ -206,7 +206,7 @@ def render(state: dict) -> tuple[str, str]:
     steps = state["steps"]
     day = state["date"]
     latest = steps[-1]
-    subject = f"SPX 0DTE paper - {datetime.fromisoformat(day):%a %b %d}"
+    subject = f"- {datetime.fromisoformat(day):%a %b %d}"   # send() adds "[from SATY TRADING]"
     head = (f"LATEST: Step {latest['n']} ({latest.get('title') or STEP_TITLES.get(latest['n'], '')}) "
             f"at {_hm(latest['at'])}\n{latest['text']}\n")
     L = state["levels"]
