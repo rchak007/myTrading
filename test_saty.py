@@ -149,6 +149,56 @@ def test_call_day_runs_every_step_in_order():
     assert nums(e)[-3:] == [20, 21, 22] and e.s["closed"]
 
 
+def _in_call_trade(entry=15.0):
+    e = fresh()
+    opt = FakeOption(entry)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7335, 7312, 7333), rib(7333), None, opt)
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7334, 7336, 7329, 7332),
+             rib(7332, ema8=7330), None, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    return e, opt
+
+
+def test_holding_scorecard_every_30_min_and_on_lean_flip():
+    e, opt = _in_call_trade()
+    holds = lambda: [x for x in e.s["steps"] if x.get("title") == "Holding"]
+    opt.mid = 18.0
+    e.on_tick(at(10, 5), 7340.0, opt)
+    e.on_bar(at(10, 10, 20), bar(10, 10, 7332, 7345, 7331, 7342), rib(7342), None, opt)
+    assert len(holds()) == 1
+    h = holds()[0]["text"]
+    assert "Leaning PROFIT" in h and "+$300" in h and "61.8%" in h
+    assert "Golden Gate" not in h          # 7342 hasn't crossed GG 7346.96 yet
+    # 10 minutes later, still profit: no new update (not due, no flip).
+    e.on_bar(at(10, 20, 20), bar(10, 20, 7342, 7350, 7338, 7348), rib(7348), None, opt)
+    assert len(holds()) == 1
+    # Lean flips to LOSS -> immediate update.
+    opt.mid = 13.0
+    e.on_tick(at(10, 25), 7333.0, opt)
+    e.on_bar(at(10, 30, 20), bar(10, 30, 7348, 7349, 7330, 7334), rib(7334), None, opt)
+    assert len(holds()) == 2 and "Leaning LOSS" in holds()[-1]["text"]
+
+
+def test_holding_quotes_golden_gate_odds():
+    e, opt = _in_call_trade()
+    opt.mid = 24.0
+    e.on_tick(at(10, 5), 7352.0, opt)
+    e.on_bar(at(10, 10, 20), bar(10, 10, 7340, 7355, 7338, 7352), rib(7352), None, opt)
+    h = [x for x in e.s["steps"] if x.get("title") == "Holding"][-1]["text"]
+    assert "62%" in h, h
+
+
+def test_day_log_carries_running_total():
+    e, opt = _in_call_trade()
+    e.s["history"] = {"trades": 4, "wins": 3, "pnl": 1200.0}
+    opt.mid = 40.0
+    e.on_tick(at(15, 55, 5), 7380.0, opt)
+    e.on_tick(at(16, 0, 5), 7380.0, opt)
+    log = [x for x in e.s["steps"] if x["n"] == 21][-1]["text"]
+    assert "RUNNING PAPER TOTAL: 5 trade(s), 4 win(s), P&L +$3,700" in log, log
+
+
 def test_failed_confirmation_is_logged_once_not_every_bar():
     e = fresh()
     e.on_tick(at(9, 45, 5), 7310.0)

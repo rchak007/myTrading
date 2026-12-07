@@ -54,12 +54,25 @@ TIME_STOP_MIN = 60          # not working in 60 minutes -> out
 MAX_TRADES = 2
 MAX_LOSSES = 2
 STRIKE_STEP = 5             # "nearest $5 strike"
+HOLD_EVERY_MIN = 30         # "holding" update while in a trade, at most this often...
+                            # ...plus whenever the lean flips profit <-> loss
+
+# Playbook p. 19: share of Golden Gate (38.2%) crosses that reached 61.8% the
+# same day, by the hour of the cross (SPX 2015-2026). Used only to TELL the
+# user the odds while holding; it never changes what the bot does.
+GG_FINISH_BY_HOUR = {9: 0.61, 10: 0.62, 11: 0.54, 12: 0.51, 13: 0.43,
+                     14: 0.38, 15: 0.22}
 
 SIDE_SIGN = {"CALL": +1, "PUT": -1}
 
 
 def _t(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
+
+
+def _m(x) -> str:
+    """Signed dollars the way people write them: +$300, -$750."""
+    return f"{'+' if x >= 0 else '-'}${abs(x):,.0f}"
 
 
 def _f(x, nd=2) -> str:
@@ -82,8 +95,11 @@ class Engine:
         }
 
     # ── helpers ──────────────────────────────────────────────────────────
-    def step(self, n: int, now: datetime, text: str):
-        self.s["steps"].append({"n": n, "at": _t(now), "text": text})
+    def step(self, n: int, now: datetime, text: str, title: str | None = None):
+        rec = {"n": n, "at": _t(now), "text": text}
+        if title:
+            rec["title"] = title
+        self.s["steps"].append(rec)
 
     def lv(self, name: str, side: str) -> float:
         up, down = self.s["levels"][name]
@@ -419,6 +435,58 @@ class Engine:
             self._exit(now, quote, 19, f"TIME STOP: {int(held.total_seconds() // 60)} "
                        f"min in and not working (option ${_f(tr['last_mid'])} vs "
                        f"entry ${_f(tr['entry'])}).")
+            return
+        self._holding(now, c, rib)
+
+    # ── the running scorecard while a paper trade is open ────────────────
+    def lean(self, tr: dict) -> str:
+        mid = tr.get("last_mid") or tr["entry"]
+        if tr["trimmed"]:
+            return "PROFIT (locked: stop is at entry)"
+        return "PROFIT" if mid > tr["entry"] else ("LOSS" if mid < tr["entry"] else "FLAT")
+
+    def _holding(self, now, spx, rib):
+        """Every HOLD_EVERY_MIN, or when the lean flips, write where the
+        trade stands: unrealised P&L, distance to stop and targets, and which
+        way it is leaning. Answers "would this end in profit or loss?" with
+        the numbers rather than a guess."""
+        s = self.s
+        tr = self._trade()
+        side = tr["side"]
+        lean = self.lean(tr)
+        last = tr.get("hold_at")
+        due = (last is None
+               or now - datetime.fromisoformat(last) >= timedelta(minutes=HOLD_EVERY_MIN)
+               or lean.split()[0] != (tr.get("hold_lean") or "").split(" ")[0])
+        if not due:
+            return
+        tr["hold_at"], tr["hold_lean"] = _t(now), lean
+        mid = tr.get("last_mid") or tr["entry"]
+        n = tr["contracts"]
+        upnl = (mid - tr["entry"]) * 100 * n
+        sgn = SIDE_SIGN[side]
+        to_mid = (self.lv("mid", side) - spx) * sgn
+        to_full = (self.lv("full", side) - spx) * sgn
+        to_stop = (spx - s["prev_close"]) * sgn
+        mins = int((now - datetime.fromisoformat(tr["entry_at"])).total_seconds() // 60)
+        lines = [f"HOLDING {side} {tr['strike']} for {mins} min. SPX {_f(spx)}, option "
+                 f"${_f(mid)} vs entry ${_f(tr['entry'])} -> unrealised "
+                 f"{_m(upnl)} ({(mid / tr['entry'] - 1):+.0%}). Leaning {lean}."]
+        if not tr["trimmed"]:
+            lines.append(f"      {_f(to_mid, 1)} pts to 61.8% ({_f(self.lv('mid', side))}); "
+                         f"{_f(to_stop, 1)} pts above the prev-close stop "
+                         f"({_f(s['prev_close'])}); option stop ${_f(tr['stop_opt'])}.")
+            if self.past(spx, self.lv("gg", side), side):
+                odds = GG_FINISH_BY_HOUR.get(now.hour)
+                if odds:
+                    lines.append(f"      Past the Golden Gate: historically about "
+                                 f"{odds:.0%} of crosses at this hour reach 61.8% "
+                                 f"the same day (playbook p. 19).")
+        else:
+            lines.append(f"      {_f(to_full, 1)} pts to +1 ATR ({_f(self.lv('full', side))}); "
+                         f"runner exits on a 10-min close through the 21 EMA "
+                         f"({_f(rib['ema21']) if rib else '?'}).")
+        self.step(16, now, "\n".join(lines), title="Holding")
 
     def _exit(self, now, quote, n, why, q=None):
         s = self.s
@@ -433,7 +501,7 @@ class Engine:
             pnl += (tr["trim_px"] - tr["entry"]) * 100 * tr["trim_n"]
         tr.update(exit=px, exit_at=_t(now), why=why, pnl=round(pnl, 2))
         self.step(n, now, f"{why} PAPER SELL at the mid ${_f(px)}. "
-                  f"Entry ${_f(tr['entry'])} -> P&L ${pnl:+,.0f} "
+                  f"Entry ${_f(tr['entry'])} -> P&L {_m(pnl)} "
                   f"({(px / tr['entry'] - 1):+.0%}).")
         s["open"], s["side"] = None, None
         if self.done_trading():
@@ -456,13 +524,21 @@ class Engine:
             return
         trades = s["trades"]
         total = sum(t["pnl"] or 0 for t in trades)
-        lines = [f"{len(trades)} paper trade(s), total P&L ${total:+,.0f}. "
+        lines = [f"{len(trades)} paper trade(s), total P&L {_m(total)}. "
                  f"Day range {_f((s['day_high'] or 0) - (s['day_low'] or 0), 1)} "
                  f"pts = {self.atr_used():.0%} of ATR."]
         for i, t in enumerate(trades, 1):
             lines.append(f"      #{i} {t['side']} {t['strike']} in ${_f(t['entry'])} "
-                         f"out ${_f(t['exit'] or 0)} -> ${(t['pnl'] or 0):+,.0f}  "
+                         f"out ${_f(t['exit'] or 0)} -> {_m(t['pnl'] or 0)}  "
                          f"({t['why']})")
+        h = s.get("history") or {}
+        if h.get("trades") is not None:
+            n_all = h["trades"] + len(trades)
+            pnl_all = h["pnl"] + total
+            wins_all = h["wins"] + sum(1 for t in trades if (t["pnl"] or 0) > 0)
+            lines.append(f"      RUNNING PAPER TOTAL: {n_all} trade(s), "
+                         f"{wins_all} win(s), P&L {_m(pnl_all)}"
+                         + (f" ({n_all}/30 before any verdict)." if n_all < 30 else "."))
         self.step(21, now, "LOG: " + "\n".join(lines))
         self.step(22, now, "DONE for the day. Review after 30 logged trades.")
         s["closed"], s["phase"] = True, "CLOSED"

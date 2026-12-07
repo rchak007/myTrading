@@ -200,7 +200,7 @@ def render(state: dict) -> tuple[str, str]:
     day = state["date"]
     latest = steps[-1]
     subject = f"SPX 0DTE paper - {datetime.fromisoformat(day):%a %b %d}"
-    head = (f"LATEST: Step {latest['n']} ({STEP_TITLES.get(latest['n'], '')}) "
+    head = (f"LATEST: Step {latest['n']} ({latest.get('title') or STEP_TITLES.get(latest['n'], '')}) "
             f"at {_hm(latest['at'])}\n{latest['text']}\n")
     L = state["levels"]
     card = ""
@@ -214,7 +214,7 @@ def render(state: dict) -> tuple[str, str]:
                 f"  Phase now: {state['phase']}\n")
     lines = ["", "ALL STEPS SO FAR", "-" * 60]
     for s in steps:
-        lines.append(f"Step {s['n']:>2} {STEP_TITLES.get(s['n'], ''):<14} "
+        lines.append(f"Step {s['n']:>2} {s.get('title') or STEP_TITLES.get(s['n'], ''):<14} "
                      f"{_hm(s['at'])}")
         lines.append(f"      {s['text']}")
     foot = ("\n\nPAPER TRADING ONLY - no real orders are sent. "
@@ -241,6 +241,21 @@ def load(day: date):
         d = json.loads(p.read_text())
         return Engine(d["engine"]), d["meta"]
     return Engine(), {"emailed": 0, "thread": None, "last_bar": None}
+
+
+def paper_history() -> dict:
+    """Totals of every paper trade logged on EARLIER days (trades.csv)."""
+    f = STATE_DIR / "trades.csv"
+    out = {"trades": 0, "wins": 0, "pnl": 0.0}
+    try:
+        for r in csv.DictReader(f.open()):
+            p = float(r.get("pnl") or 0)
+            out["trades"] += 1
+            out["wins"] += p > 0
+            out["pnl"] += p
+    except OSError:
+        pass
+    return out
 
 
 def append_trades(eng: Engine):
@@ -296,6 +311,7 @@ def run(preview: bool = False) -> int:
             f"ATR {lv['atr']:.2f} VIX {vix:.2f}")
         eng.premarket(now_et(), lv, vix, sl.expected_move(lv["prev_close"], vix),
                       previous_half_size(day), news_for(day))
+        eng.s["history"] = paper_history()
         save(day, eng, meta)
         flush_mail(eng, meta, preview)
         save(day, eng, meta)
