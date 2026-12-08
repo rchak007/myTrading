@@ -269,6 +269,25 @@ TITLE_RULES = {
 GREEN, RED, AMBER, BLUE, GREY = "#1e8e3e", "#d93025", "#e37400", "#1a73e8", "#5f6368"
 
 
+BADGE_EMOJI = {
+    "PASS": "✅", "FAIL": "❌", "CONFIRMED": "🎯", "ENTRY": "🚀", "BOUGHT": "🛒",
+    "EXIT": "🚪", "LOCKED": "🔒", "TRIM": "✂️", "SKIPPED": "⏭️", "CANCELLED": "🚫",
+    "STOPPED": "🛑", "HALF SIZE": "⚠️", "RETRY": "🔁", "RESTART": "🔄",
+    "REFUSED": "⛔", "MANUAL": "✋", "HOLDING": "⏳", "TRIGGER": "⚡",
+    "INFO": "ℹ️", "SET": "🗺️", "NORMAL": "👍", "CLEAR": "☀️", "CHECK": "⚠️",
+    "WATCHING": "👀", "DONE": "🏁", "OK": "✔️",
+}
+
+
+def badge_text(label: str, colour: str) -> str:
+    """The badge as shown: emoji + label (user, 2026-12-08: "feel free to
+    put nice emoji"). SOLD: money bag on a profit, down chart on a loss."""
+    if label == "SOLD":
+        return ("💰 " if colour == GREEN else "📉 ") + label
+    e = BADGE_EMOJI.get(label)
+    return f"{e} {label}" if e else label
+
+
 def _verdict(step: dict) -> tuple[str, str, str]:
     """(label, colour, text with any leading PASS/FAIL removed)."""
     t = step["text"].strip()
@@ -322,7 +341,7 @@ def render_html(state: dict) -> str:
         f'<p style="margin:0 0 8px"><b>LATEST: Step {latest["n"]} '
         f'({esc(latest.get("title") or STEP_TITLES.get(latest["n"], ""))})</b> '
         f'at {esc(_hm(latest["at"]))} &nbsp;<span style="color:#fff;background:{col};'
-        f'padding:1px 6px;border-radius:3px;font-weight:600">{esc(lab)}</span></p>',
+        f'padding:1px 6px;border-radius:3px;font-weight:600">{esc(badge_text(lab, col))}</span></p>',
     ]
     L = state.get("levels")
     if L:
@@ -357,7 +376,7 @@ def render_html(state: dict) -> str:
             f'<td style="{td}color:{GREY}">{esc(rule)}</td>'
             f'<td style="{td}">{esc(now)}</td>'
             f'<td style="{td}white-space:nowrap"><span style="color:#fff;background:{col};'
-            f'padding:2px 6px;border-radius:3px;font-weight:600">{esc(lab)}</span></td></tr>')
+            f'padding:2px 6px;border-radius:3px;font-weight:600">{esc(badge_text(lab, col))}</span></td></tr>')
     out.append('</table><p style="color:#5f6368;font-size:11px;margin-top:12px">'
                'PAPER TRADING ONLY - no real orders are sent. Education only, not '
                'financial advice.</p></div>')

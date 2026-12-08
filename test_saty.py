@@ -438,6 +438,9 @@ def test_sold_badge_is_green_on_profit_red_on_loss():
                              "Entry $5.65 -> P&L -$285 (-50%)."}
     assert saty_bot._verdict(win)[:2] == ("SOLD", saty_bot.GREEN)
     assert saty_bot._verdict(loss)[:2] == ("SOLD", saty_bot.RED)
+    assert saty_bot.badge_text("SOLD", saty_bot.GREEN) == "💰 SOLD"
+    assert saty_bot.badge_text("SOLD", saty_bot.RED) == "📉 SOLD"
+    assert saty_bot.badge_text("PASS", saty_bot.GREEN) == "✅ PASS"
 
 
 def test_catch_up_bar_widens_range_without_signals():
@@ -478,7 +481,7 @@ def test_html_email_is_a_table_with_results():
     e.step(7, at(10, 0), "FAIL  Fan 2.0 pts")
     h = saty_bot.render_html(e.s)
     assert "<table" in h and "Rule (what must be met)" in h
-    assert ">PASS<" in h and ">FAIL<" in h and ">WATCHING<" in h
+    assert ">✅ PASS<" in h and ">❌ FAIL<" in h and ">👀 WATCHING<" in h
     assert "Ribbon agrees: close 7,333" in h, "PASS/FAIL word moves to the Result column"
     assert "PAPER TRADING ONLY" in h
 
