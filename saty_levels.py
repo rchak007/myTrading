@@ -95,22 +95,26 @@ def ema_series(values, length):
 def ribbon(closes, *, stable_bars: int = 3) -> dict | None:
     """Saty Pivot Ribbon on CLOSED bars (oldest -> newest).
 
-    Returns the last bar's 8/13/21/34/48 EMAs plus:
-      bull / bear   -- price >= 8 >= 21 >= 34 (or the mirror), Saty's
-                       "trend" label in ATR Levels
-      fast_bull     -- fast cloud colour (8 vs 21)
-      slow_bull     -- slow cloud colour (21 vs 34)
+    PRO version (Saty Pivot Ribbon Pro, user switched 2026-12-07): the slow
+    EMA is 48, not the free script's 34. The Playbook names 8-13, 21 and 48
+    (p.24); 34 appears only on p.40, on the option's own chart.
+
+    Returns the last bar's 8/13/21/48 EMAs plus:
+      bull / bear   -- price >= 8 >= 21 >= 48 (or the mirror)
+      fast_bull     -- fast cloud colour (8 vs 21; also the 21's pivot bias)
+      slow_bull     -- slow cloud colour: Pro's default "pullback overlap"
+                       cloud, 13 vs 48
       conviction    -- "bull" if 13 >= 48 else "bear" (the arrows)
       stable_bull / stable_bear -- the stack held for the last `stable_bars`
                        closed bars: the numeric stand-in for "not twisting"
-      spread        -- ema8 - ema34 in index points (the fan width)
+      spread        -- ema8 - ema48 in index points (the fan width)
     """
     if len(closes) < 48 + stable_bars:
         return None
-    e = {n: ema_series(closes, n) for n in (8, 13, 21, 34, 48)}
+    e = {n: ema_series(closes, n) for n in (8, 13, 21, 48)}
 
     def stacked(i, up):
-        c, a, b, d = closes[i], e[8][i], e[21][i], e[34][i]
+        c, a, b, d = closes[i], e[8][i], e[21][i], e[48][i]
         if None in (a, b, d):
             return False
         return (c >= a >= b >= d) if up else (c <= a <= b <= d)
@@ -119,15 +123,15 @@ def ribbon(closes, *, stable_bars: int = 3) -> dict | None:
     return {
         "close": closes[last],
         "ema8": e[8][last], "ema13": e[13][last], "ema21": e[21][last],
-        "ema34": e[34][last], "ema48": e[48][last],
+        "ema48": e[48][last],
         "bull": stacked(last, True),
         "bear": stacked(last, False),
         "fast_bull": e[8][last] >= e[21][last],
-        "slow_bull": e[21][last] >= e[34][last],
+        "slow_bull": e[13][last] >= e[48][last],
         "conviction": "bull" if e[13][last] >= e[48][last] else "bear",
         "stable_bull": all(stacked(last - k, True) for k in range(stable_bars)),
         "stable_bear": all(stacked(last - k, False) for k in range(stable_bars)),
-        "spread": e[8][last] - e[34][last],
+        "spread": e[8][last] - e[48][last],
     }
 
 

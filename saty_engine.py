@@ -43,7 +43,7 @@ from datetime import datetime, time as dtime, timedelta
 CONTRACTS = 1
 OPTION_STOP = 0.50          # -50% on the option (p. 42)
 PULLBACK_TOL_ATR = 0.10     # bar low within 0.10 x daily ATR of the 8 EMA
-FAN_MIN_ATR = 0.03          # 8-34 EMA gap >= 3% of daily ATR = "fanned"
+FAN_MIN_ATR = 0.03          # 8-48 EMA gap (Pro ribbon) >= 3% of daily ATR = "fanned"
 ATR_USED_MAX = 0.70         # skip new entries past 70% of ATR (p. 16)
 FIRST_ENTRY = dtime(9, 45)  # no trades in the first 15 minutes
 FIRST_TRIGGER_CLOSE = dtime(9, 40)
@@ -230,8 +230,8 @@ class Engine:
             self.step(4, now,
                       f"Watching. 10-min close {_f(c)}. CALL trigger {_f(ct)} "
                       f"({_f(ct - c, 1)} away), PUT trigger {_f(pt)} "
-                      f"({_f(c - pt, 1)} away). Ribbon {trend}; 8/21/34 EMA "
-                      f"{_f(rib['ema8'])}/{_f(rib['ema21'])}/{_f(rib['ema34'])}. "
+                      f"({_f(c - pt, 1)} away). Ribbon {trend}; 8/21/48 EMA "
+                      f"{_f(rib['ema8'])}/{_f(rib['ema21'])}/{_f(rib['ema48'])}. "
                       f"ATR used {self.atr_used():.0%}.", title="Watching")
         else:
             side = s["side"]
@@ -303,10 +303,10 @@ class Engine:
         checks = [
             (6, good,
              f"Ribbon {'agrees' if good else 'DOES NOT agree'}: close {_f(c)}, "
-             f"8 EMA {_f(rib['ema8'])}, 21 EMA {_f(rib['ema21'])}, 34 EMA "
-             f"{_f(rib['ema34'])} ({'stacked ' + ('up' if side == 'CALL' else 'down') if good else 'not stacked'})."),
+             f"8 EMA {_f(rib['ema8'])}, 21 EMA {_f(rib['ema21'])}, 48 EMA "
+             f"{_f(rib['ema48'])} ({'stacked ' + ('up' if side == 'CALL' else 'down') if good else 'not stacked'})."),
             (7, fan_ok,
-             f"Fan {_f(fan, 1)} pts between 8 and 34 EMA (need >= "
+             f"Fan {_f(fan, 1)} pts between 8 and 48 EMA (need >= "
              f"{_f(FAN_MIN_ATR * atr, 1)}), stacked for 3 bars: "
              f"{'yes' if stable else 'no'} -> {'fanned' if fan_ok else 'CHOP / twisting'}."),
             (8, used_ok,

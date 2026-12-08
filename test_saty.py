@@ -36,7 +36,7 @@ def rib(close, bull=True, spread=12.0, ema8=None):
     e8 = ema8 if ema8 is not None else close - 4
     sign = 1 if bull else -1
     return {"close": close, "ema8": e8, "ema13": e8 - sign, "ema21": e8 - 3 * sign,
-            "ema34": e8 - spread * sign, "ema48": e8 - 15 * sign,
+            "ema48": e8 - spread * sign,
             "bull": bull, "bear": not bull, "fast_bull": bull, "slow_bull": bull,
             "conviction": "bull" if bull else "bear",
             "stable_bull": bull, "stable_bear": not bull,
@@ -94,6 +94,18 @@ def test_ribbon_stacks_on_a_steady_rise():
     r = sl.ribbon([100 + i * 0.5 for i in range(120)])
     assert r["bull"] and r["stable_bull"] and r["conviction"] == "bull"
     assert r["spread"] > 0
+
+
+def test_ribbon_is_the_pro_version_slow_line_is_48():
+    # Rise, then a dip: the 34 would still sit under the 21, the 48 is the line used.
+    closes = [100 + i * 0.5 for i in range(120)]
+    r = sl.ribbon(closes)
+    e48 = sl.ema_series(closes, 48)[-1]
+    e8 = sl.ema_series(closes, 8)[-1]
+    e13 = sl.ema_series(closes, 13)[-1]
+    assert "ema34" not in r and abs(r["ema48"] - e48) < 1e-9
+    assert abs(r["spread"] - (e8 - e48)) < 1e-9
+    assert r["slow_bull"] == (e13 >= e48)
 
 
 def test_volume_flat_bar_is_even():
