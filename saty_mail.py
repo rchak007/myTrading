@@ -119,7 +119,8 @@ def new_thread_id() -> str:
     return make_msgid(domain="saty-0dte.local")
 
 
-def send(subject: str, body: str, *, to: list[str] | None = None,
+def send(subject: str, body: str, *, html: str | None = None,
+         to: list[str] | None = None,
          thread_id: str | None = None, first: bool = False,
          log=print) -> bool:
     """Never raises. True only if every recipient got it.
@@ -157,6 +158,8 @@ def send(subject: str, body: str, *, to: list[str] | None = None,
             msg["In-Reply-To"] = thread_id
             msg["References"] = thread_id
     msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")   # phones show this; text is the fallback
     with server:
         try:
             server.starttls()

@@ -229,6 +229,130 @@ def render(state: dict) -> tuple[str, str]:
     return subject, head + card + "\n".join(lines) + foot
 
 
+# What each step must meet, in plain words - the RULE column of the HTML table.
+# The user asked 2026-12-07 for "a table ... step number in the first column,
+# second column the description of everything that has to meet ... then the
+# current state and whether it is a pass or not".
+STEP_RULES = {
+    1: "Levels = prev close ± ATR: trigger 23.6%, Golden Gate 38.2%, 61.8%, ±1 ATR",
+    2: "Expected move = SPX × VIX ÷ 16. Half size if VIX ≥ 28 (normal again below 24)",
+    3: "FOMC / CPI / PPI / jobs / PCE / GDP today → half size, no entries near it",
+    4: "From 9:45 ET, watch both triggers",
+    5: "A 10-min bar CLOSES above the CALL trigger or below the PUT trigger",
+    6: "CALL: close ≥ 8 ≥ 21 ≥ 34 EMA. PUT: close ≤ 8 ≤ 21 ≤ 34 EMA",
+    7: "Stacked for 3 bars AND 8-to-34 EMA gap ≥ 3% of ATR",
+    8: "Day's range used < 70% of ATR",
+    9: "Fewer than 2 trades and 2 losses today",
+    10: "SPY buyers vs sellers - logged only, never blocks",
+    11: "Wait for a bar to dip to the 8 EMA (±10% ATR) and still close past the trigger",
+    12: "Skip if 6-9 fail. Cancel if back inside the box, fast cloud flips, or it runs to 61.8% first",
+    13: "Nearest $5 SPXW strike, expiring today",
+    14: "1 contract",
+    15: "Paper buy at the mid",
+    16: "Stop: option -50%, or a 10-min close back through prev close",
+    17: "SPX reaches 61.8% → stop moves up to entry",
+    18: "Exit at ±1 ATR, or a 10-min close through the 21 EMA after the trim",
+    19: "60 min in, not trimmed, not in profit → exit",
+    20: "No new entries after 3:00 PM. Anything open is sold at 3:55 ET",
+    21: "Each trade's P&L and the running paper total",
+    22: "Session over (also after 2 trades or 2 losses)",
+}
+TITLE_RULES = {
+    "Holding": "Posted when the open trade flips between profit and loss",
+    "Restarted": "-",
+}
+
+GREEN, RED, AMBER, BLUE, GREY = "#1e8e3e", "#d93025", "#e37400", "#1a73e8", "#5f6368"
+
+
+def _verdict(step: dict) -> tuple[str, str, str]:
+    """(label, colour, text with any leading PASS/FAIL removed)."""
+    t = step["text"].strip()
+    for word, colour in (("PASS", GREEN), ("FAIL", RED)):
+        if t.startswith(word):
+            return word, colour, t[len(word):].strip()
+    up = t.upper()
+    table = [
+        ("CONFIRMED", "CONFIRMED", GREEN), ("PULLBACK", "ENTRY", GREEN),
+        ("PAPER BUY", "BOUGHT", GREEN), ("RUNNER EXIT", "EXIT", GREEN),
+        ("61.8% HIT", "LOCKED", GREEN), ("TRIM", "TRIM", GREEN),
+        ("SKIPPED", "SKIPPED", RED), ("CANCELLED", "CANCELLED", AMBER),
+        ("TIME STOP", "EXIT", RED), ("STOPPED", "STOPPED", RED),
+        ("NEWS TODAY", "HALF SIZE", AMBER), ("NO QUOTE", "RETRY", AMBER),
+        ("RESTARTED", "RESTART", AMBER), ("HOLDING", "HOLDING", BLUE),
+        ("TRIGGER", "TRIGGER", BLUE), ("(LOGGED ONLY)", "INFO", GREY),
+    ]
+    for key, label, colour in table:
+        if up.startswith(key) or (key in ("TRIGGER",) and key in up[:20]):
+            return label, colour, t
+    if step["n"] == 1:
+        return "SET", GREY, t
+    if step["n"] == 2:
+        return ("HALF SIZE", AMBER, t) if "HALF" in up else ("NORMAL", GREEN, t)
+    if step["n"] == 3:
+        return ("CHECK", AMBER, t) if "COULD NOT" in up else ("CLEAR", GREEN, t)
+    if step["n"] == 4:
+        return "WATCHING", BLUE, t
+    if step["n"] == 22:
+        return "DONE", GREY, t
+    return "OK", GREY, t
+
+
+def render_html(state: dict) -> str:
+    import html as _h
+    esc = lambda x: _h.escape(str(x)).replace("\n", "<br>")   # noqa: E731
+    steps = state["steps"]
+    latest = steps[-1]
+    lab, col, _ = _verdict(latest)
+    td = "padding:6px 8px;border-bottom:1px solid #e0e0e0;vertical-align:top;"
+    th = td + "background:#f1f3f4;text-align:left;font-weight:600;"
+    out = [
+        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#202124;">',
+        f'<p style="margin:0 0 8px"><b>LATEST: Step {latest["n"]} '
+        f'({esc(latest.get("title") or STEP_TITLES.get(latest["n"], ""))})</b> '
+        f'at {esc(_hm(latest["at"]))} &nbsp;<span style="color:#fff;background:{col};'
+        f'padding:1px 6px;border-radius:3px;font-weight:600">{esc(lab)}</span></p>',
+    ]
+    L = state.get("levels")
+    if L:
+        out.append(
+            f'<table style="border-collapse:collapse;margin:0 0 12px;font-size:12px">'
+            f'<tr><td style="{td}" colspan="5"><b>TODAY\'S MAP</b> &nbsp; prev close '
+            f'{state["prev_close"]:,.2f} · ATR {state["atr"]:,.2f} · VIX {state["vix"]:,.2f}'
+            f' · phase <b>{esc(state["phase"])}</b></td></tr>'
+            f'<tr><th style="{th}"></th><th style="{th}">Trigger</th>'
+            f'<th style="{th}">Golden Gate</th><th style="{th}">61.8%</th>'
+            f'<th style="{th}">±1 ATR</th></tr>'
+            f'<tr><td style="{td}color:{GREEN}"><b>CALL</b></td>'
+            f'<td style="{td}">{L["trigger"][0]:,.2f}</td><td style="{td}">{L["gg"][0]:,.2f}</td>'
+            f'<td style="{td}">{L["mid"][0]:,.2f}</td><td style="{td}">{L["full"][0]:,.2f}</td></tr>'
+            f'<tr><td style="{td}color:{RED}"><b>PUT</b></td>'
+            f'<td style="{td}">{L["trigger"][1]:,.2f}</td><td style="{td}">{L["gg"][1]:,.2f}</td>'
+            f'<td style="{td}">{L["mid"][1]:,.2f}</td><td style="{td}">{L["full"][1]:,.2f}</td></tr>'
+            '</table>')
+    out.append(
+        f'<table style="border-collapse:collapse;width:100%;font-size:12px">'
+        f'<tr><th style="{th}">#</th><th style="{th}">Step</th>'
+        f'<th style="{th}">Rule (what must be met)</th>'
+        f'<th style="{th}">What happened</th><th style="{th}">Result</th></tr>')
+    for s in steps:
+        title = s.get("title") or STEP_TITLES.get(s["n"], "")
+        rule = TITLE_RULES.get(s.get("title") or "", STEP_RULES.get(s["n"], ""))
+        lab, col, now = _verdict(s)
+        out.append(
+            f'<tr><td style="{td}"><b>{s["n"]}</b></td>'
+            f'<td style="{td}white-space:nowrap"><b>{esc(title)}</b><br>'
+            f'<span style="color:{GREY};font-size:11px">{esc(_hm(s["at"]))}</span></td>'
+            f'<td style="{td}color:{GREY}">{esc(rule)}</td>'
+            f'<td style="{td}">{esc(now)}</td>'
+            f'<td style="{td}white-space:nowrap"><span style="color:#fff;background:{col};'
+            f'padding:2px 6px;border-radius:3px;font-weight:600">{esc(lab)}</span></td></tr>')
+    out.append('</table><p style="color:#5f6368;font-size:11px;margin-top:12px">'
+               'PAPER TRADING ONLY - no real orders are sent. Education only, not '
+               'financial advice.</p></div>')
+    return "".join(out)
+
+
 # ── persistence ─────────────────────────────────────────────────────────
 def state_path(day: date) -> Path:
     return STATE_DIR / f"state-{day.isoformat()}.json"
@@ -292,7 +416,13 @@ def flush_mail(eng: Engine, meta: dict, preview: bool):
     first = meta["thread"] is None
     if first:
         meta["thread"] = saty_mail.new_thread_id()
-    if saty_mail.send(subject, body, thread_id=meta["thread"], first=first, log=log):
+    try:
+        html = render_html(eng.s)
+    except Exception as e:                               # noqa: BLE001
+        log(f"html render failed, sending text only: {type(e).__name__}: {e}")
+        html = None
+    if saty_mail.send(subject, body, html=html, thread_id=meta["thread"],
+                      first=first, log=log):
         meta["emailed"] = n
     elif first:
         meta["thread"] = None        # root never went out; next one becomes root

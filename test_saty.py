@@ -366,6 +366,19 @@ def test_fomc_decision_day_is_last_meeting_day():
     assert not any(d.month == 8 for d in got), "notation votes are not meetings"
 
 
+def test_html_email_is_a_table_with_results():
+    import saty_bot
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.step(6, at(10, 0), "PASS  Ribbon agrees: close 7,333")
+    e.step(7, at(10, 0), "FAIL  Fan 2.0 pts")
+    h = saty_bot.render_html(e.s)
+    assert "<table" in h and "Rule (what must be met)" in h
+    assert ">PASS<" in h and ">FAIL<" in h and ">WATCHING<" in h
+    assert "Ribbon agrees: close 7,333" in h, "PASS/FAIL word moves to the Result column"
+    assert "PAPER TRADING ONLY" in h
+
+
 def test_no_order_endpoint_anywhere():
     for f in ("saty_bot.py", "saty_engine.py", "saty_levels.py"):
         src = open(f).read()
