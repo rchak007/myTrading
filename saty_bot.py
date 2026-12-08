@@ -41,6 +41,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta, time as dtime
@@ -275,6 +276,12 @@ def _verdict(step: dict) -> tuple[str, str, str]:
         if t.startswith(word):
             return word, colour, t[len(word):].strip()
     up = t.upper()
+    # Every exit (stop, runner, time stop, 3:55 flat) goes through one
+    # "PAPER SELL ... P&L +$290" line: SOLD, green on a profit, red on a
+    # loss (user, 2026-12-08).
+    sold = re.search(r"PAPER SELL.*?P&L ([+-])\$", t, re.S)
+    if sold:
+        return "SOLD", (GREEN if sold.group(1) == "+" else RED), t
     table = [
         ("CONFIRMED", "CONFIRMED", GREEN), ("PULLBACK", "ENTRY", GREEN),
         ("PAPER BUY", "BOUGHT", GREEN), ("RUNNER EXIT", "EXIT", GREEN),

@@ -430,6 +430,16 @@ def test_mail_send_carries_the_csv_attachment():
         saty_mail.smtplib.SMTP, saty_mail._load_mail_env = old_smtp, old_env
 
 
+def test_sold_badge_is_green_on_profit_red_on_loss():
+    import saty_bot
+    win = {"n": 20, "text": "3:55 PM - flat, every single day. PAPER SELL at the mid $8.55. "
+                            "Entry $5.65 -> P&L +$290 (+51%)."}
+    loss = {"n": 16, "text": "STOPPED: option hit -50%. PAPER SELL at the mid $2.80. "
+                             "Entry $5.65 -> P&L -$285 (-50%)."}
+    assert saty_bot._verdict(win)[:2] == ("SOLD", saty_bot.GREEN)
+    assert saty_bot._verdict(loss)[:2] == ("SOLD", saty_bot.RED)
+
+
 def test_catch_up_bar_widens_range_without_signals():
     e = fresh()
     e.on_tick(at(9, 45, 5), 7300.0)
