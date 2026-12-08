@@ -146,3 +146,27 @@ if __name__ == "__main__":
                 print(f"FAIL  {name}: {e}")
     print(f"\n{fails} failure(s)")
     sys.exit(1 if fails else 0)
+
+
+def test_dashboard_parked_row_shows_vehicle_value_and_cash_part():
+    """2026-12-08: PBLS's PARKED row must show 1 SPY at SPY's price, its
+    value now, and Seed_Reserved minus that value as the cash part."""
+    import orders_sheet as osh
+    old = osh._extract_price
+    osh._extract_price = lambda e: (e["px"], e["pct"]) if e else (None, None)
+    try:
+        cols = {f: chr(ord("B") + i) for i, f in enumerate(osh.POS_HDR)}
+        row = [""] * osh.DASH_WIDTH
+        row[1:4] = ["PBLS", "PARKED", 1]
+        row[9] = "1 SPY held for PBLS in 431"
+        osh._parked_values(row, 1121, {"431": 1120},
+                           {"SPY": {"px": 723.87, "pct": 0.4}}, cols.get)
+        i = {f: osh.POS_HDR.index(f) + 1 for f in osh.POS_HDR}
+        assert row[i["Live_Price"]] == 723.87 and row[i["Day_%"]] == 0.4
+        assert row[i["Market_Value"]] == '=IFERROR(ROUND(D1121*F1121,2),"")'
+        sr, mv = cols["Seed_Reserved"], cols["Market_Value"]
+        assert row[i["Seed_Reserved"]] == \
+            f'=IF({sr}1120="","",IFERROR(ROUND({sr}1120-{mv}1121,2),""))'
+        assert "cash part" in row[9]
+    finally:
+        osh._extract_price = old

@@ -1124,6 +1124,45 @@ def _parked_lines(ticker, width, positions=None):
     return out
 
 
+def _parked_values(row, me, pos_row, quotes, col_of):
+    """Fill a PARKED row in place with what the parcel is worth now and how
+    much of the reserve is still cash. User, 2026-12-08: "I need to know for
+    PBLS what is parked value in SPY and the difference part which is in
+    Cash ... use current SPY price".
+
+      Live_Price / Day_%   the VEHICLE's (SPY's), not the owner's. The price
+                           refresher keeps it live (it reads the vehicle from
+                           the note).
+      Market_Value         = Qty x Live_Price, a formula, so it moves with SPY
+      Seed_Reserved        = the owner's Seed_Reserved on its own row in the
+                           same account MINUS Market_Value: the cash part.
+
+    The reserve ledger is not debited when the vehicle is bought (parked
+    reserves Phase 1b), so Seed_Reserved on the owner row is cash + vehicle
+    together, at what was reserved. Degrades to the note alone.
+    """
+    try:
+        acct = str(row[9]).rsplit(" in ", 1)[-1].strip()
+        vehicle = str(row[9]).split()[1].upper()
+        px, pct = _extract_price((quotes or {}).get(vehicle)) if quotes else (None, None)
+        q, p, mv, sr = (col_of("Qty"), col_of("Live_Price"),
+                        col_of("Market_Value"), col_of("Seed_Reserved"))
+        idx = {f: POS_HDR.index(f) + 1 for f in
+               ("Live_Price", "Day_%", "Market_Value", "Seed_Reserved")}
+        row[idx["Live_Price"]] = px if px is not None else ""
+        row[idx["Day_%"]] = round(pct, 2) if pct is not None else ""
+        row[idx["Market_Value"]] = f"=IFERROR(ROUND({q}{me}*{p}{me},2),\"\")"
+        owner_row = pos_row.get(acct)
+        if owner_row:
+            row[idx["Seed_Reserved"]] = (
+                f"=IF({sr}{owner_row}=\"\",\"\",IFERROR(ROUND("
+                f"{sr}{owner_row}-{mv}{me},2),\"\"))")
+            row[9] += (f" · Market_Value = {vehicle} value now · "
+                       f"Seed_Reserved here = cash part")
+    except Exception:                                   # noqa: BLE001
+        pass
+
+
 def _hyper_lines(ticker, index, width):
     """hyp-xxxx line(s) for a block. Degrades silently, like Chitra's."""
     if not index:
@@ -1813,7 +1852,9 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
                 add(["", ticker, "—", 0, "", px if px is not None else "",
                      round(pct, 2) if pct is not None else "", 0, 0])
 
+        pos_row = {}                       # acct -> sheet row, for PARKED formulas
         for _, r in grp.iterrows():
+            pos_row[str(r["Acct"]).strip()] = len(rows) + 1
             add(["", r["Ticker"], r["Acct"], r["Qty"], r["Avg_Cost"],
                  px if px is not None else "",
                  round(pct, 2) if pct is not None else "",
@@ -1870,6 +1911,8 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
         rendered.add(str(ticker).upper())
         if want("POSITIONS"):
             for prow in _parked_lines(ticker, DASH_WIDTH, positions):
+                if prow[2] == "PARKED":
+                    _parked_values(prow, len(rows) + 1, pos_row, quotes, col_of)
                 marks["chitra"].append(add(prow))
             for hrow in _hyper_lines(ticker, hyper_index, DASH_WIDTH):
                 marks["chitra"].append(add(hrow))

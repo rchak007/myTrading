@@ -94,6 +94,13 @@ def main() -> int:
         # A ticker has at least one letter; an account number does not.
         if not any(ch.isalpha() for ch in b):
             continue
+        # PARKED row: its price is the VEHICLE's ("1 SPY held for PBLS in
+        # 431" in column J), not the block ticker's.
+        if c.upper() == "PARKED":
+            note = str(cells[9]).split() if len(cells) > 9 else []
+            if len(note) > 1 and any(ch.isalpha() for ch in note[1]):
+                targets.setdefault(note[1].upper(), []).append(i)
+            continue
         targets.setdefault(b, []).append(i)
 
     if not targets:
