@@ -309,6 +309,7 @@ PY_VERBS = {
     "saty_off":     (False, False),
     "saty_status":  (False, False),
     "saty_restart": (False, False),
+    "saty_paper":   (False, False),
     "verbs_doc":    (False, False),
     "orders_doc":   (False, False),
     # Sticky notes. Free text, so the whole of column B after the ticker is
@@ -956,6 +957,23 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
                    + (" The running session was stopped." if running else ""))
     if verb == "saty_start":
         return _saty_launch(force=True)
+    if verb == "saty_paper":
+        # Ask the running bot for one MANUAL paper trade (1 contract, same
+        # exits, reported at the close). Writes a request file only.
+        side = (arg or "AUTO").strip().upper()
+        if side not in ("CALL", "PUT", "AUTO"):
+            return 2, "saty_paper takes CALL, PUT or nothing (= follow the ribbon)"
+        import saty_bot
+        day = saty_bot.now_et().date()
+        saty_bot.paper_request_path(day).write_text(side + "\n")
+        import subprocess as sp
+        running = sp.run(["flock", "-n", str(SATY_LOCK), "true"],
+                         capture_output=True).returncode != 0
+        return 0, (f"paper {side} requested for {day}. "
+                   + ("The bot picks it up within ~30 s; the next email shows the "
+                      "entry." if running else
+                      "The bot is NOT running - saty_start first, it will pick "
+                      "the request up when it starts."))
     if verb == "saty_restart":
         # Stop the running session and start it again on the current code.
         # Today's steps and trade are kept (state file); unsent steps go out.
@@ -1625,6 +1643,7 @@ VERB_DOCS = [
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
     ("saty_status", "—", "saty_status", "SPX 0DTE paper bot: running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_check", "—", "saty_check", "Read-only: today's Saty ATR levels, the live 10-min ribbon and an at-the-money SPXW quote. Compare with TradingView. Sends no email."),
+    ("saty_paper", "CALL, PUT or blank", "saty_paper  PUT", "Force ONE manual paper trade now (1 contract, nearest $5 SPXW strike at the mid). Blank = follow the 10-min ribbon. Managed by the same exits (-50%, 61.8%, +1 ATR, 3:55 flat); the 4 PM email shows what was invested and the P&L. Paper only - no order is sent."),
     ("saty_restart", "—", "saty_restart", "Stop the running paper bot and start it again on the latest pulled code. Keeps today's steps and any open paper trade; unsent step emails go out."),
     ("saty_start", "—", "saty_start", "Start the paper bot now (it normally starts itself weekdays from 06:00 PT). Paper only: it has no code that can place an order."),
     ("saty_off", "—", "saty_off", "Stop the paper bot and keep it from auto-starting."),

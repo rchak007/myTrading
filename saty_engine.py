@@ -424,6 +424,47 @@ class Engine:
         s["open"] = len(s["trades"]) - 1
         s["phase"] = "IN_TRADE"
 
+    # ── a paper trade the user asked for, outside the rules ──────────────
+    def manual_entry(self, now, side: str, spx: float | None, quote, why: str = ""):
+        """2026-12-07: "pretend enter a call or put with 1 contract and keep
+        track of what we invested and later at the end of day let me know".
+        Same strike/size/fill/exit rules as a signal trade; flagged MANUAL."""
+        s = self.s
+        side = side.upper()
+        if s["closed"] or now.time() >= dtime(15, 50):
+            self.step(11, now, "MANUAL paper entry refused: too close to the "
+                      "3:55 flat (or the session is over).", title="Manual entry")
+            return False
+        if s["phase"] == "IN_TRADE":
+            self.step(11, now, "MANUAL paper entry refused: already in a paper "
+                      "trade.", title="Manual entry")
+            return False
+        if spx is None or quote is None:
+            self.step(11, now, "MANUAL paper entry: no SPX price right now - "
+                      "queue it again.", title="Manual entry")
+            return False
+        before = len(s["trades"])
+        prev_phase = s["phase"]
+        self.step(11, now, f"MANUAL paper entry ({side}) at SPX {_f(spx)}. Not a "
+                  f"rule signal{' - ' + why if why else ''}. Managed by the same "
+                  f"exits; counts toward today's trade limit.", title="Manual entry")
+        s["side"] = side
+        self._enter(now, side, spx, quote)
+        if len(s["trades"]) == before:               # no quote
+            s["phase"], s["side"] = prev_phase, None
+            return False
+        tr = s["trades"][-1]
+        tr["manual"] = True
+        # The prev-close stop only makes sense if SPX is already on the
+        # trade's side of it; otherwise it would fire on the first bar.
+        if not self.past(spx, s["prev_close"], side):
+            tr["bar_stop"] = None
+            self.step(16, now, f"Manual trade: SPX {_f(spx)} is on the other side "
+                      f"of prev close {_f(s['prev_close'])}, so that stop is off. "
+                      f"Only the option -50% stop (${_f(tr['stop_opt'])}), the "
+                      f"time stop and 3:55 flat apply.")
+        return True
+
     # ── steps 16-19 while IN_TRADE ───────────────────────────────────────
     def _trade(self):
         return self.s["trades"][self.s["open"]]
@@ -467,9 +508,10 @@ class Engine:
         tr = self._trade()
         side = tr["side"]
         c = float(bar["close"])
-        if not self.past(c, s["prev_close"], side):
+        bar_stop = tr.get("bar_stop", s["prev_close"])
+        if bar_stop is not None and not self.past(c, bar_stop, side):
             self._exit(now, quote, 16, f"STOPPED: 10-min close {_f(c)} back through "
-                       f"prev close {_f(s['prev_close'])}.")
+                       f"prev close {_f(bar_stop)}.")
             return
         if tr["trimmed"] and rib and not self.past(c, rib["ema21"], side):
             self._exit(now, quote, 18, f"RUNNER EXIT: 10-min close {_f(c)} through "
@@ -575,9 +617,11 @@ class Engine:
                  f"Day range {_f((s['day_high'] or 0) - (s['day_low'] or 0), 1)} "
                  f"pts = {self.atr_used():.0%} of ATR."]
         for i, t in enumerate(trades, 1):
-            lines.append(f"      #{i} {t['side']} {t['strike']} in ${_f(t['entry'])} "
-                         f"out ${_f(t['exit'] or 0)} -> {_m(t['pnl'] or 0)}  "
-                         f"({t['why']})")
+            n = t.get("contracts", 1)
+            lines.append(f"      #{i} {'MANUAL ' if t.get('manual') else ''}{t['side']} "
+                         f"{t['strike']} x{n}: invested ${_f(t['entry'] * 100 * n, 0)} "
+                         f"(in ${_f(t['entry'])}), out ${_f(t['exit'] or 0)} -> "
+                         f"{_m(t['pnl'] or 0)}  ({t['why']})")
         h = s.get("history") or {}
         if h.get("trades") is not None:
             n_all = h["trades"] + len(trades)

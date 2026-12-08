@@ -379,6 +379,44 @@ def test_html_email_is_a_table_with_results():
     assert "PAPER TRADING ONLY" in h
 
 
+def test_manual_put_is_tracked_and_reported_at_the_close():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7230.0)
+    opt = FakeOption(20.0)
+    assert e.manual_entry(at(11, 45), "PUT", 7230.0, opt, "ribbon stacked down")
+    tr = e.s["trades"][0]
+    assert tr["manual"] and tr["side"] == "PUT" and tr["strike"] == 7230
+    assert tr.get("bar_stop", "x") != None, "SPX below prev close: prev-close stop applies"
+    # a bar closing below prev close must NOT stop a PUT
+    e.on_bar(at(12, 0, 20), bar(12, 0, 7232, 7240, 7225, 7228), rib(7228, bull=False), None, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    opt.mid = 26.0
+    e.on_tick(at(15, 55, 5), 7215.0, opt)          # flat at 3:55
+    assert tr["exit"] == 26.0 and tr["pnl"] == 600.0
+    e.on_tick(at(16, 0, 5), 7215.0)
+    log = next(s["text"] for s in e.s["steps"] if s["n"] == 21)
+    assert "MANUAL PUT 7230 x1: invested $2,000" in log and "+$600" in log
+
+
+def test_manual_call_below_prev_close_turns_off_that_stop():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7230.0)
+    opt = FakeOption(18.0)
+    assert e.manual_entry(at(11, 45), "CALL", 7230.0, opt)
+    assert e.s["trades"][0]["bar_stop"] is None
+    e.on_bar(at(12, 0, 20), bar(12, 0, 7232, 7240, 7225, 7235), rib(7235), None, opt)
+    assert e.s["phase"] == "IN_TRADE", "must not stop out on the first bar"
+
+
+def test_manual_entry_refused_while_in_a_trade():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7230.0)
+    opt = FakeOption(20.0)
+    e.manual_entry(at(11, 45), "PUT", 7230.0, opt)
+    assert not e.manual_entry(at(11, 50), "CALL", 7230.0, opt)
+    assert len(e.s["trades"]) == 1
+
+
 def test_no_order_endpoint_anywhere():
     for f in ("saty_bot.py", "saty_engine.py", "saty_levels.py"):
         src = open(f).read()

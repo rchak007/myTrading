@@ -279,7 +279,8 @@ def _verdict(step: dict) -> tuple[str, str, str]:
         ("SKIPPED", "SKIPPED", RED), ("CANCELLED", "CANCELLED", AMBER),
         ("TIME STOP", "EXIT", RED), ("STOPPED", "STOPPED", RED),
         ("NEWS TODAY", "HALF SIZE", AMBER), ("NO QUOTE", "RETRY", AMBER),
-        ("RESTARTED", "RESTART", AMBER), ("HOLDING", "HOLDING", BLUE),
+        ("RESTARTED", "RESTART", AMBER),
+        ("MANUAL PAPER ENTRY REFUSED", "REFUSED", RED), ("MANUAL", "MANUAL", BLUE), ("HOLDING", "HOLDING", BLUE),
         ("TRIGGER", "TRIGGER", BLUE), ("(LOGGED ONLY)", "INFO", GREY),
     ]
     for key, label, colour in table:
@@ -399,7 +400,10 @@ def append_trades(eng: Engine):
         if new:
             w.writeheader()
         for t in eng.s["trades"]:
-            w.writerow({"date": eng.s["date"], **t})
+            row = {"date": eng.s["date"], **t}
+            if t.get("manual"):
+                row["why"] = f"MANUAL - {t.get('why')}"
+            w.writerow(row)
 
 
 # ── the session ─────────────────────────────────────────────────────────
@@ -426,6 +430,36 @@ def flush_mail(eng: Engine, meta: dict, preview: bool):
         meta["emailed"] = n
     elif first:
         meta["thread"] = None        # root never went out; next one becomes root
+
+
+def paper_request_path(day: date) -> Path:
+    return STATE_DIR / f"paper-{day.isoformat()}"
+
+
+def take_paper_request(day: date) -> str | None:
+    """CALL / PUT / AUTO written by the `saty_paper` ops verb; consumed once."""
+    p = paper_request_path(day)
+    try:
+        side = p.read_text().strip().upper() or "AUTO"
+        p.unlink()
+    except OSError:
+        return None
+    return side if side in ("CALL", "PUT") else "AUTO"
+
+
+def auto_side(rib: dict | None) -> tuple[str, str]:
+    """The ribbon's lean: stacked first, then the fast cloud, then conviction."""
+    if not rib:
+        return "CALL", "no ribbon yet, defaulted to CALL"
+    if rib["bull"]:
+        return "CALL", "ribbon stacked up"
+    if rib["bear"]:
+        return "PUT", "ribbon stacked down"
+    if rib["fast_bull"] != (rib["conviction"] == "bull"):
+        side = "CALL" if rib["fast_bull"] else "PUT"
+        return side, f"ribbon mixed, fast cloud {'up' if rib['fast_bull'] else 'down'}"
+    return ("CALL" if rib["fast_bull"] else "PUT"), \
+        f"ribbon mixed, leaning {'up' if rib['fast_bull'] else 'down'}"
 
 
 def undo_false_holiday(day: date) -> bool:
@@ -539,6 +573,15 @@ def run(preview: bool = False) -> int:
                 save(day, eng, meta)
 
         spx = mkt.last("$SPX")
+        req = take_paper_request(day)
+        if req:
+            why = ""
+            if req == "AUTO":
+                closes = [b["close"] for b in mkt.candles("$SPX", minutes=BAR_MIN, days=10)
+                          if b["t"] + timedelta(minutes=BAR_MIN) <= now]
+                req, why = auto_side(sl.ribbon(closes))
+            log(f"manual paper entry requested: {req} {why}")
+            eng.manual_entry(now, req, spx, quote, why)
         eng.on_tick(now, spx, quote if eng.s["phase"] == "IN_TRADE"
                     or now.time() >= dtime(15, 55) else None)
         save(day, eng, meta)
