@@ -348,6 +348,88 @@ def test_false_holiday_is_undone_and_emailed():
         saty_bot.STATE_DIR = old
 
 
+def test_bar_note_explains_quiet_bars_and_steps():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7300.0)
+    b = {**bar(10, 0, 7300, 7305, 7295, 7302), "t": at(9, 50)}
+    ph = e.s["phase"]
+    e.on_bar(at(10, 0, 20), b, rib(7302), None)
+    assert "inside the box" in e.bar_note(b, rib(7302), ph, [])
+    # a trigger bar: the note is the steps it fired
+    b2 = {**bar(10, 10, 7302, 7336, 7300, 7332), "t": at(10, 0)}
+    n = len(e.s["steps"])
+    e.on_bar(at(10, 10, 20), b2, rib(7332, ema8=7300), None)
+    note = e.bar_note(b2, rib(7332, ema8=7300), "WAIT", e.s["steps"][n:])
+    assert note.startswith("#5 CALL TRIGGER") and "#11 CONFIRMED" in note
+    assert e.s["phase"] == "ARMED"
+    # armed, bar stays well above the 8 EMA: says how far and what's needed
+    b3 = {**bar(10, 20, 7332, 7345, 7335, 7340), "t": at(10, 10)}
+    r3 = rib(7340, ema8=7310)
+    e.on_bar(at(10, 20, 20), b3, r3, None)
+    note = e.bar_note(b3, r3, "ARMED", [])
+    assert "waiting for the pullback" in note and "25.0 pts" in note and "13.1" in note
+
+
+def test_bars_csv_is_written_and_attached_at_the_close():
+    import csv as _csv
+    import tempfile
+    from pathlib import Path
+    import saty_bot
+    import saty_mail
+    old_dir, old_send = saty_bot.STATE_DIR, saty_mail.send
+    saty_bot.STATE_DIR = Path(tempfile.mkdtemp())
+    sent = []
+    saty_mail.send = lambda *a, **k: sent.append(k) or True
+    try:
+        day = at(9, 0).date()
+        e = fresh()
+        b = {**bar(10, 0, 7300, 7305, 7295, 7302), "t": at(9, 50)}
+        saty_bot.append_bar_row(day, saty_bot.bar_row(e, b, rib(7302), None, "WAIT", "inside the box"))
+        rows = list(_csv.DictReader(saty_bot.bars_path(day).open()))
+        assert rows[0]["time_et"] == "09:50" and rows[0]["ema48"] and \
+            rows[0]["decision"] == "inside the box" and rows[0]["ribbon"] == "UP"
+        meta = {"emailed": 0, "thread": None, "last_bar": None}
+        saty_bot.flush_mail(e, meta, preview=False)
+        assert sent[-1]["attachments"] == [], "no attachment before the close"
+        e.close_day(at(16, 0))
+        saty_bot.flush_mail(e, meta, preview=False)
+        assert sent[-1]["attachments"] == [saty_bot.bars_path(day)]
+        assert "bars-" in sent[-1]["html"]
+    finally:
+        saty_bot.STATE_DIR, saty_mail.send = old_dir, old_send
+
+
+def test_mail_send_carries_the_csv_attachment():
+    import tempfile
+    from pathlib import Path
+    import saty_mail
+    p = Path(tempfile.mkdtemp()) / "bars-2026-12-07.csv"
+    p.write_text("time_et,close\n09:50,7302\n")
+    got = {}
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def starttls(self): pass
+        def login(self, *a): pass
+        def send_message(self, msg):
+            got["msg"] = msg
+            return {}
+    old_smtp, old_env = saty_mail.smtplib.SMTP, saty_mail._load_mail_env
+    saty_mail.smtplib.SMTP = FakeSMTP
+    saty_mail._load_mail_env = lambda: {"GMAIL_ADDRESS": "bot@example.com",
+                                        "GMAIL_APP_PASSWORD": "x"}
+    try:
+        assert saty_mail.send("s", "body", html="<p>x</p>", to=["a@example.com"],
+                              attachments=[p], log=lambda *_: None)
+        atts = list(got["msg"].iter_attachments())
+        assert [a.get_filename() for a in atts] == ["bars-2026-12-07.csv"]
+        assert "09:50,7302" in atts[0].get_content()
+    finally:
+        saty_mail.smtplib.SMTP, saty_mail._load_mail_env = old_smtp, old_env
+
+
 def test_catch_up_bar_widens_range_without_signals():
     e = fresh()
     e.on_tick(at(9, 45, 5), 7300.0)

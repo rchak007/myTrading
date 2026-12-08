@@ -122,7 +122,7 @@ def new_thread_id() -> str:
 def send(subject: str, body: str, *, html: str | None = None,
          to: list[str] | None = None,
          thread_id: str | None = None, first: bool = False,
-         log=print) -> bool:
+         attachments: list[Path] | None = None, log=print) -> bool:
     """Never raises. True only if every recipient got it.
 
     first=True: this message IS the thread root (Message-ID = thread_id).
@@ -160,6 +160,12 @@ def send(subject: str, body: str, *, html: str | None = None,
     msg.set_content(body)
     if html:
         msg.add_alternative(html, subtype="html")   # phones show this; text is the fallback
+    for a in attachments or []:
+        try:
+            msg.add_attachment(Path(a).read_bytes(), maintype="text",
+                               subtype="csv", filename=Path(a).name)
+        except OSError as e:
+            log(f"saty mail: could not attach {Path(a).name}: {e}")
     with server:
         try:
             server.starttls()

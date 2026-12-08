@@ -217,6 +217,57 @@ class Engine:
         if STATUS_EVERY_BAR and len(self.s["steps"]) == before and rib:
             self._status(now, bar, rib)
 
+    def bar_note(self, bar: dict, rib: dict | None, phase_before: str,
+                 new_steps: list[dict]) -> str:
+        """One line for the bar-by-bar CSV: what the bot did on this bar, or
+        WHY it did nothing (the emails only cover bars where a step fired).
+        Log only - never changes a decision."""
+        s = self.s
+        if new_steps:
+            return " | ".join(
+                f"#{st['n']} " + " ".join(st["text"].split())[:160] for st in new_steps)
+        if phase_before == "PREMARKET":
+            return "before the map was built"
+        if phase_before in ("NO_MORE", "CLOSED"):
+            return "done for the day: no new entries"
+        if rib is None:
+            return "not enough 10-min bars for the ribbon yet"
+        c, lo, hi = float(bar["close"]), float(bar["low"]), float(bar["high"])
+        close_t = bar["t_close"].time() if isinstance(bar["t_close"], datetime) \
+            else bar["t_close"]
+        if phase_before == "IN_TRADE":
+            tr = s["trades"][s["open"]] if s.get("open") is not None else None
+            if tr:
+                return (f"holding {tr['side']} {tr['strike']} (in ${_f(tr['entry'])}, "
+                        f"last mid ${_f(tr.get('last_mid') or tr['entry'])}): no stop, "
+                        f"trim or exit on this bar")
+            return "holding: no stop, trim or exit on this bar"
+        if close_t < FIRST_TRIGGER_CLOSE:
+            return (f"too early: the first trigger close that counts is the "
+                    f"{FIRST_TRIGGER_CLOSE:%H:%M} bar")
+        ct, pt = self.lv("trigger", "CALL"), self.lv("trigger", "PUT")
+        if phase_before == "WAIT":
+            side = "CALL" if c > ct else "PUT" if c < pt else None
+            if side is None:
+                return (f"inside the box (PUT trigger {_f(pt)} < close {_f(c)} < "
+                        f"CALL trigger {_f(ct)}): wait")
+            if s["missed"] == side:
+                return (f"past the {side} trigger, but this side already ran to "
+                        f"61.8% without a pullback: needs a close back in the box first")
+            return (f"past the {side} trigger; same checks failed as the last "
+                    f"trigger bar ({s.get('last_skip') or '?'}), so no new email")
+        if phase_before == "ARMED":
+            side = s["side"]
+            ema8, tol = rib["ema8"], PULLBACK_TOL_ATR * s["atr"]
+            if side == "CALL":
+                gap, what = lo - ema8, f"low {_f(lo)}"
+            else:
+                gap, what = ema8 - hi, f"high {_f(hi)}"
+            return (f"armed {side}, waiting for the pullback: bar {what} is "
+                    f"{_f(gap, 1)} pts from the 8 EMA {_f(ema8)} (needs <= "
+                    f"{_f(tol, 1)})")
+        return f"phase {phase_before}: nothing to do"
+
     def _status(self, now, bar, rib):
         """The running line for a bar where no numbered step fired, so every
         10 minutes says where things stand. WAIT -> step 4, ARMED -> 11."""

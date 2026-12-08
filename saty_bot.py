@@ -18,6 +18,9 @@ WHERE THINGS GO (all under ~/.local/state/myTrading/saty/)
                             restart mid-trade resumes, it does not re-enter
     done-YYYY-MM-DD         written after the close so the poller won't relaunch
     trades.csv              one row per paper trade, appended, never rewritten
+    bars-YYYY-MM-DD.csv     one row per 10-min bar: OHLC, 8/13/21/48 EMA, fan,
+                            ATR used, and what the bot decided (or why it
+                            waited); attached to the end-of-day email
     bot.log                 everything printed
     disabled                if present, the poller won't start the bot (saty_off)
 
@@ -49,7 +52,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import saty_levels as sl                                   # noqa: E402
-from saty_engine import Engine                             # noqa: E402
+from saty_engine import Engine, FAN_MIN_ATR                # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 PT = ZoneInfo("America/Los_Angeles")
@@ -355,6 +358,59 @@ def render_html(state: dict) -> str:
 
 
 # ── persistence ─────────────────────────────────────────────────────────
+BAR_COLS = ["time_et", "open", "high", "low", "close",
+            "ema8", "ema13", "ema21", "ema48", "ribbon", "stacked_3_bars",
+            "fan_pts", "fan_need", "atr_used_pct", "spy_buyers_pct",
+            "phase_before", "phase_after", "decision"]
+
+
+def bars_path(day: date) -> Path:
+    """One row per 10-min bar, so the day can be replayed next to the chart
+    afterwards (2026-12-07: the emails only cover bars where a step fired).
+    Attached to the end-of-day email."""
+    return STATE_DIR / f"bars-{day.isoformat()}.csv"
+
+
+def bar_row(eng: Engine, bar: dict, rib: dict | None, spy: dict | None,
+            phase_before: str, decision: str) -> dict:
+    def r(x, nd=2):
+        return "" if x is None else round(float(x), nd)
+    s = eng.s
+    row = {"time_et": f"{bar['t']:%H:%M}", "open": r(bar["open"]),
+           "high": r(bar["high"]), "low": r(bar["low"]), "close": r(bar["close"]),
+           "atr_used_pct": round(eng.atr_used() * 100, 1),
+           "spy_buyers_pct": r(spy["buy_pct"], 0) if spy else "",
+           "phase_before": phase_before, "phase_after": s["phase"],
+           "decision": decision}
+    if rib:
+        side = s.get("side")
+        stable = (rib["stable_bull"] if side == "CALL" else rib["stable_bear"]
+                  if side == "PUT" else rib["stable_bull"] or rib["stable_bear"])
+        row.update({
+            "ema8": r(rib["ema8"]), "ema13": r(rib["ema13"]),
+            "ema21": r(rib["ema21"]), "ema48": r(rib["ema48"]),
+            "ribbon": "UP" if rib["bull"] else "DOWN" if rib["bear"] else "MIXED",
+            "stacked_3_bars": "yes" if stable else "no",
+            "fan_pts": r(abs(rib["spread"]), 1),
+            "fan_need": r(FAN_MIN_ATR * s["atr"], 1) if s.get("atr") else ""})
+    return row
+
+
+def append_bar_row(day: date, row: dict):
+    """Never raises: a log file must not stop the trading loop."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        p = bars_path(day)
+        new = not p.exists()
+        with p.open("a", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=BAR_COLS, extrasaction="ignore")
+            if new:
+                w.writeheader()
+            w.writerow(row)
+    except Exception as e:                               # noqa: BLE001
+        log(f"bars csv write failed: {type(e).__name__}: {e}")
+
+
 def state_path(day: date) -> Path:
     return STATE_DIR / f"state-{day.isoformat()}.json"
 
@@ -415,6 +471,9 @@ def flush_mail(eng: Engine, meta: dict, preview: bool):
     subject, body = render(eng.s)
     if preview:
         print("\n" + "=" * 70 + f"\nSUBJECT: {subject}\n" + body + "\n" + "=" * 70)
+        bp = bars_path(date.fromisoformat(eng.s["date"])) if eng.s.get("date") else None
+        if eng.s["closed"] and bp and bp.exists():
+            print(f"ATTACHMENT: {bp}")
         meta["emailed"] = n
         return
     first = meta["thread"] is None
@@ -425,8 +484,18 @@ def flush_mail(eng: Engine, meta: dict, preview: bool):
     except Exception as e:                               # noqa: BLE001
         log(f"html render failed, sending text only: {type(e).__name__}: {e}")
         html = None
+    attach = []
+    bp = bars_path(date.fromisoformat(eng.s["date"])) if eng.s.get("date") else None
+    if eng.s["closed"] and bp and bp.exists():
+        attach = [bp]
+        n_bars = max(0, len(bp.read_text().splitlines()) - 1)
+        note = (f"Attached: {bp.name} - every 10-min bar today ({n_bars}), with the "
+                f"ribbon, ATR used and what the bot decided on each one.")
+        body += "\n\n" + note
+        if html:
+            html += f'<p style="font-family:sans-serif;font-size:13px">{note}</p>'
     if saty_mail.send(subject, body, html=html, thread_id=meta["thread"],
-                      first=first, log=log):
+                      first=first, log=log, attachments=attach):
         meta["emailed"] = n
     elif first:
         meta["thread"] = None        # root never went out; next one becomes root
@@ -551,6 +620,11 @@ def run(preview: bool = False) -> int:
             for b in stale:
                 eng.note_range(b)
                 meta["last_bar"] = b["t"].isoformat()
+                append_bar_row(day, bar_row(
+                    eng, b, sl.ribbon([x["close"] for x in closed if x["t"] <= b["t"]]),
+                    None, eng.s["phase"],
+                    "catch-up (bot was not running when this bar closed): "
+                    "range only, no signals"))
             if stale:
                 log(f"catch-up: {len(stale)} old bar(s) used for the range only")
                 last_bar = meta["last_bar"]
@@ -568,7 +642,14 @@ def run(preview: bool = False) -> int:
                              if t < b["t"]][-10:]
                     spy["avg"] = sum(prior) / len(prior) if prior else 0
                 bar = {**b, "t_close": b["t"] + timedelta(minutes=BAR_MIN)}
+                phase_before, n_before = eng.s["phase"], len(eng.s["steps"])
                 eng.on_bar(now, bar, rib, spy, quote)
+                try:
+                    note = eng.bar_note(bar, rib, phase_before,
+                                        eng.s["steps"][n_before:])
+                except Exception as e:                   # noqa: BLE001
+                    note = f"(note failed: {type(e).__name__})"
+                append_bar_row(day, bar_row(eng, bar, rib, spy, phase_before, note))
                 meta["last_bar"] = b["t"].isoformat()
                 save(day, eng, meta)
 
