@@ -134,20 +134,6 @@ def test_no_file_is_empty_not_an_error():
     assert pk.breaches({("431", "SPY"): 0}, p) == []
 
 
-if __name__ == "__main__":
-    fails = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            try:
-                fn()
-                print(f"  ok  {name}")
-            except AssertionError as e:
-                fails += 1
-                print(f"FAIL  {name}: {e}")
-    print(f"\n{fails} failure(s)")
-    sys.exit(1 if fails else 0)
-
-
 def test_dashboard_parked_row_shows_vehicle_value_and_cash_part():
     """2026-12-08: PBLS's PARKED row must show 1 SPY at SPY's price, its
     value now, and Seed_Reserved minus that value as the cash part."""
@@ -170,3 +156,31 @@ def test_dashboard_parked_row_shows_vehicle_value_and_cash_part():
         assert "cash part" in row[9]
     finally:
         osh._extract_price = old
+
+
+def test_parked_formulas_are_rewritten_so_sheets_evaluates_them():
+    """2026-12-08: the RAW bulk write left "=IFERROR(..." showing as text.
+    formula_cells picks exactly the "=" cells on the marked rows."""
+    import orders_sheet as osh
+    rows = [["x", "1", ""], ["", "PARKED", '=IFERROR(ROUND(D2*F2,2),"")',
+                             "note", "=IF(O1=\"\",\"\",1)"]]
+    got = osh.formula_cells(rows, {"formula": [2]})
+    assert [g["range"] for g in got] == ["C2", "E2"], got
+    assert got[0]["values"] == [['=IFERROR(ROUND(D2*F2,2),"")']]
+    assert osh.formula_cells(rows, {}) == []
+
+
+if __name__ == "__main__":
+    fails = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_"):
+            try:
+                fn()
+                print(f"  ok  {name}")
+            except AssertionError as e:
+                fails += 1
+                print(f"FAIL  {name}: {e}")
+    print(f"\n{fails} failure(s)")
+    sys.exit(1 if fails else 0)
+
+

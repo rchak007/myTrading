@@ -1640,7 +1640,8 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
              "warn": [], "rec": [], "warn_row": [], "chitra": [],
              "intent": [], "option": [], "ind": [], "beth": [],
              "note": [], "fin_good": [], "fin_bad": [], "fin_neutral": [],
-             "peg": [], "fib_buy": [], "fib_trim": [], "fib_hold": []}
+             "peg": [], "fib_buy": [], "fib_trim": [], "fib_hold": [],
+             "formula": []}
 
     # Which (acct, ticker) have a resting BUY — so a seed waiting to be spent
     # by one can be painted yellow rather than looking freely available.
@@ -1913,6 +1914,7 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
             for prow in _parked_lines(ticker, DASH_WIDTH, positions):
                 if prow[2] == "PARKED":
                     _parked_values(prow, len(rows) + 1, pos_row, quotes, col_of)
+                    marks["formula"].append(len(rows) + 1)
                 marks["chitra"].append(add(prow))
             for hrow in _hyper_lines(ticker, hyper_index, DASH_WIDTH):
                 marks["chitra"].append(add(hrow))
@@ -2734,8 +2736,33 @@ def write_dashboard(book, positions: pd.DataFrame, orders_df=None,
             log(f"⚠️  could not clear the Dashboard tail: {e}")
     ws.freeze(rows=0)
     _link_tickers(ws, rows, marks, log)
+    _write_formulas(ws, rows, marks, log)
     _paint(ws, marks, log)          # after the links, so the cyan survives
     return len(marks["ticker"])
+
+
+def formula_cells(rows, marks) -> list[dict]:
+    """The "=..." cells on the rows marked "formula", as batch_update ranges.
+    The bulk write is RAW, which leaves a formula as visible text (2026-12-08,
+    the PARKED row showed "=IFERROR(ROUND(..." instead of SPY's value)."""
+    from gspread.utils import rowcol_to_a1
+    out = []
+    for r in marks.get("formula", []):
+        for c, v in enumerate(rows[r - 1]):
+            if isinstance(v, str) and v.startswith("="):
+                out.append({"range": rowcol_to_a1(r, c + 1), "values": [[v]]})
+    return out
+
+
+def _write_formulas(ws, rows, marks, log):
+    """Rewrite formula cells USER_ENTERED so Sheets evaluates them, like
+    _link_tickers. Best-effort: the data row is already in place."""
+    try:
+        payload = formula_cells(rows, marks)
+        if payload:
+            ws.batch_update(payload, value_input_option="USER_ENTERED")
+    except Exception as e:                               # noqa: BLE001
+        log(f"⚠️  dashboard formulas left as text: {e}")
 
 
 def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
