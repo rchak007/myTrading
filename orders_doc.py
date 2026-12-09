@@ -83,8 +83,8 @@ def rows() -> list[list[str]]:
          "Blank = MARKET. Blank is usually right for an EXIT: a limit that "
          "does not fill leaves you still holding. Set one on a BUY so a gap "
          "up cannot make you overpay."),
-        ("Qty", "shares, $dollars, RESERVE, or blank", "RESERVE",
-         "Four forms — see the Qty section."),
+        ("Qty", "shares, $dollars, RESERVE, 50%, or blank", "RESERVE",
+         "Five forms — see the Qty section."),
         ("Expires_On", "a date, or blank", "2026-12-31",
          "Blank = never expires. The row waits forever until it fires."),
         ("Trigger_ID", "your own label, or blank", "1",
@@ -129,7 +129,7 @@ def rows() -> list[list[str]]:
          "", ""])
 
     # ── qty ──────────────────────────────────────────────────────────────
-    head("QTY — FOUR FORMS", "this is where most mistakes happen")
+    head("QTY — FIVE FORMS", "this is where most mistakes happen")
     add(["WHAT YOU TYPE", "MEANS", "RESOLVED", "USE IT WHEN"])
     add(["10", "10 shares", "when you type it",
          "You know the share count you want."])
@@ -140,6 +140,14 @@ def rows() -> list[list[str]]:
          "at FIRE time, from the reserve ledger",
          "Buying back what you sold. The ticker must be FENCED in that "
          "account, or the row is BLOCKED."])
+    add(["50%", "that share of the ticker's reserve (BUY only)",
+         "at FIRE time, from the reserve ledger",
+         "Buy with part of the reserve, not all of it. Fenced ticker only."])
+    add(["PARKED", "if the reserve is partly parked (1 SPY held for VST),",
+         "RESERVE / 50% / $600 on a BUY spend the CASH part first",
+         "and the engine sells only the whole parked shares still needed, "
+         "waits for that sale to FILL (Status FUNDING), unparks them, then "
+         "buys. Do NOT withdraw the parked amount by hand."])
     add(["(blank)", "the parent row's FILLED quantity",
          "when the parent fills",
          f"CHAINED ROWS ONLY — needs {oi.CHAIN_FIELD} set. Blank on an "
@@ -197,6 +205,8 @@ def rows() -> list[list[str]]:
          "Done. It is a real resting order now."),
         ("FILLED", "it executed — see Filled_Qty and Fill_Price", "",
          "Nothing. A chained child row arms off this."),
+        ("FUNDING", "fired; the engine is selling parked shares to pay", "",
+         "Nothing. The BUY goes in once that sale fills."),
         ("BLOCKED", "a guard stopped it", "",
          "Read the Validation column — it says which guard and why."),
         ("EXPIRED", "Expires_On passed before it fired", "",

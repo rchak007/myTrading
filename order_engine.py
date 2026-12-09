@@ -618,9 +618,9 @@ def check_guards(n: dict, close: float | None, submitted_today: int,
     try:
         qty = float(n["Qty"])
     except (TypeError, ValueError):
-        if oc.qty_kind(n["Qty"]) not in ("dollars", "reserve"):
+        if oc.qty_kind(n["Qty"]) not in ("dollars", "reserve", "percent"):
             return (f"QTY_UNREADABLE: {n['Qty']!r} is not shares, dollars "
-                    f"($730) or RESERVE")
+                    f"($730), RESERVE or a percent (50%)")
         qty = None                      # resolved at 5b, once a price exists
 
     px = _num_or_none(n["Limit_Price"]) or _num_or_none(n["Trigger_Price"])
@@ -663,6 +663,9 @@ def check_guards(n: dict, close: float | None, submitted_today: int,
                 return (f"COLLATERAL: {qty:g} shares but only {held:g} of "
                         f"{owned:g} are free in {n['Acct']} — "
                         f"{owned - held:g} back a short call")
+            why = parked_block(n, qty, held)
+            if why:
+                return why
 
         if side == "BUY":
             # Unheld and unwatched is almost always a mistyped symbol.
@@ -688,6 +691,83 @@ def check_guards(n: dict, close: float | None, submitted_today: int,
     # guessing a deliberate instruction. An unfillable-today GTC order simply
     # waits, which is what GTC is for.
     return None
+
+
+def price_quotes(client_wrapper, symbols) -> dict:
+    """{SYMBOL: live price}; missing symbols are absent."""
+    try:
+        from schwab_quotes import price_map
+        return price_map(client_wrapper, list(symbols), log=lambda *a: None)
+    except Exception:                                    # noqa: BLE001
+        return {}
+
+
+def quote_price(client_wrapper, ticker) -> float | None:
+    return price_quotes(client_wrapper, [ticker]).get(str(ticker).upper())
+
+
+def funding_plan(client_wrapper, n: dict, log=print, *, prices=None,
+                 balance=None) -> dict | None:
+    """reserve_funding's plan for a BUY whose reserve is partly parked.
+
+    None when nothing is parked for this ticker - the old path then applies
+    unchanged. {"error": ...} when it cannot be funded. Shares rows (Qty 10)
+    are not touched: a share count says nothing about which money to use.
+    """
+    if oc.qty_kind(n["Qty"]) not in ("dollars", "reserve", "percent"):
+        return None
+    import reserve_funding as rf
+    vehicles = rf.owner_vehicles(n["Acct"], n["Ticker"])
+    if not vehicles:
+        return None
+    import cash_reserve as cr
+    conf = cr.read_config(log=lambda *a: None)
+    row = conf[(conf["Account"] == cr.acct_key(n["Acct"]))
+               & (conf["Ticker"] == cr.tkr_key(n["Ticker"]))]
+    if row.empty or not bool(row.iloc[0]["Active"]):
+        return {"error": f"NO_RESERVE: {n['Ticker']} has shares parked for it "
+                         f"but is not fenced in {n['Acct']} — seed it first"}
+    if prices is None:
+        prices = price_quotes(client_wrapper, vehicles)
+    if balance is None:
+        balance = cr.balance_of(n["Acct"], n["Ticker"])
+    try:
+        return rf.plan(n["Qty"], balance,
+                       rf.parcels(n["Acct"], n["Ticker"], prices))
+    except rf.FundingError as e:
+        return {"error": f"FUNDING: {e}"}
+
+
+def parked_block(n: dict, qty: float | None, held: float) -> str | None:
+    """Refuse a sheet SELL that would sell shares parked for another ticker.
+
+    2026-12-08: the engine now sells parked shares itself when the owner's
+    BUY fires (reserve_funding), so a separate SELL row eating into them is
+    the one way the parcel can silently vanish. Shown at validation time, so
+    the row says so the moment it is typed, not at the close.
+
+    The engine's own funding sells carry _funding and pass. So does the old
+    hand-made round trip - a SELL of the vehicle whose Trigger_Ticker is the
+    owner - up to the free shares plus that owner's parcel.
+    """
+    if qty is None or n.get("_funding"):
+        return None
+    try:
+        import parked
+        owed = parked.owed_qty(n["Acct"], n["Ticker"])
+    except Exception:                                    # noqa: BLE001
+        return None
+    if owed <= 1e-6:
+        return None
+    free = max(0.0, float(held or 0) - owed)
+    watch = (n.get("Trigger_Ticker") or "").strip().upper()
+    mine = parked.outstanding(n["Acct"], watch, n["Ticker"]) if watch else 0.0
+    if qty <= free + mine + 1e-6:
+        return None
+    return (f"PARKED: {owed:g} of your {held:g} {n['Ticker']} in {n['Acct']} "
+            f"are parked for {parked.for_vehicle(n['Acct'], n['Ticker'])}; only "
+            f"{free:g} are free to sell. The owner's BUY row sells its parcel "
+            f"itself, or `unpark` first.")
 
 
 def expired(n: dict) -> str | None:
@@ -927,12 +1007,12 @@ def submit(client_wrapper, n: dict, idem: str, log=print,
     # probe_order_api.py. It is NOT order_place; that guess cost a live run.
     place = getattr(inner, "place_order", None)
     if not callable(place):
-        return None, True, ("NO_ORDER_API: this schwabdev exposes no place_order() — "
-                      "run probe_order_api.py and report the method list")
+        return None, ("NO_ORDER_API: this schwabdev exposes no place_order() — "
+                      "run probe_order_api.py and report the method list"), True
 
     h = _account_hash(client_wrapper, n["Acct"], log=log)
     if not h:
-        return None, True, f"NO_ACCOUNT_HASH for {n['Acct']} — is it linked to the app?"
+        return None, f"NO_ACCOUNT_HASH for {n['Acct']} — is it linked to the app?", True
 
     # CANCEL FIRST. Schwab reserves shares against a resting sell, so a trim
     # sitting on the whole position leaves a triggered exit with nothing to
@@ -943,23 +1023,23 @@ def submit(client_wrapper, n: dict, idem: str, log=print,
         log(f"   {len(conflicts)} resting sell(s) block this — cancelling first")
         for c in conflicts:
             if not c["cancelable"]:
-                return None, True, (f"BLOCKED_BY_ORDER {c['id']} ({c['qty']:g} sh) "
-                              f"is not cancelable — cancel it by hand")
+                return None, (f"BLOCKED_BY_ORDER {c['id']} ({c['qty']:g} sh) "
+                              f"is not cancelable — cancel it by hand"), True
             ok, note = cancel_order(client_wrapper, n["Acct"], c["id"], log=log)
             log(f"     {note}")
             if not ok:
                 # Never place on top of an order we could not clear: the
                 # rejection would be confusing and the position unchanged.
-                return None, True, (f"CANCEL_FAILED for {c['id']}: {note}. "
-                              f"Not placing on top of it.")
+                return None, (f"CANCEL_FAILED for {c['id']}: {note}. "
+                              f"Not placing on top of it."), True
 
     px, why = resolve_limit(client_wrapper, n, log=log)
     if not px:
-        return None, True, f"NO_LIMIT: {why}"
+        return None, f"NO_LIMIT: {why}", True
     try:
         body = build_order_json(n, limit_price=px)
     except ValueError as e:
-        return None, True, f"BAD_ORDER: {e}"
+        return None, f"BAD_ORDER: {e}", True
     log(f"   limit: {why}")
 
     log(f"   submitting {n['Side']} {body['orderLegCollection'][0]['quantity']} "
@@ -969,14 +1049,14 @@ def submit(client_wrapper, n: dict, idem: str, log=print,
     try:
         resp = place(h, body)
     except Exception as e:
-        return None, False, (f"SUBMIT_UNKNOWN: {type(e).__name__}: {e} — the order may "
+        return None, (f"SUBMIT_UNKNOWN: {type(e).__name__}: {e} — the order may "
                       f"or may not have reached Schwab. Check the account "
-                      f"before doing anything with this row. idem={idem}")
+                      f"before doing anything with this row. idem={idem}"), False
 
     code = getattr(resp, "status_code", None)
     if code not in (200, 201):
-        return None, True, (f"REJECTED: HTTP {code} "
-                      f"{str(getattr(resp, 'text', ''))[:200]}")
+        return None, (f"REJECTED: HTTP {code} "
+                      f"{str(getattr(resp, 'text', ''))[:200]}"), True
 
     # Schwab returns the new order id in the Location header, not the body.
     oid = ""
@@ -1175,6 +1255,231 @@ def main() -> int:
                 _log(f"   {rid:<26} {state:<10} {note}")
 
 
+            def place_now(n, close, fp):  # noqa: E306
+                """Steps 6-7 and the submit: shared by a row that fires at
+                the close and a FUNDING row whose sale has filled."""
+                nonlocal n_sub, notional_today, orders_df
+                # 6. Triggered. Every guard again, now with the close.
+                block = check_guards(n, close, n_sub, notional_today, acct_state)
+                if block:
+                    finish("BLOCKED", block, trigger_close=f"{close:.2f}")
+                    return
+
+                # 7. Write-ahead BEFORE the call, so a crash mid-submit is detectable
+                #    rather than silently repeatable.
+                idem = oc.idempotency_key(n["Row_ID"], fp)
+                append_ledger(dict(row_id=n["Row_ID"], fingerprint=fp,
+                                   state="TRIGGERED", note=f"close {close:.2f}",
+                                   acct=n["Acct"], ticker=n["Ticker"], side=n["Side"],
+                                   close_is=n["Close_Is"],
+                                   qty=n["Qty"], trigger_price=n["Trigger_Price"],
+                                   limit_price=n["Limit_Price"],
+                                   trigger_close=f"{close:.2f}", idem_key=idem,
+                                   submit_attempted="1" if cfg.LIVE_TRADING else ""))
+
+                if not cfg.LIVE_TRADING:
+                    # Validate against Schwab rather than merely asserting we would
+                    # have. A dry run that never touches the broker cannot tell you the
+                    # payload is wrong, which is the failure it most needs to catch.
+                    px, why = resolve_limit(client, n, log=_log)
+                    ok, pnote = preview(client, n, log=_log)
+                    finish("TRIGGERED" if ok else "BLOCKED",
+                           f"DRY RUN at close {close:.2f} — would place GTC LIMIT "
+                           f"{px if px else '??'} ({cfg.ORDER_SESSION}) ({why}). "
+                           f"{pnote}. "
+                           f"Set ORDER_ENGINE_LIVE=1 to place for real.",
+                           trigger_close=f"{close:.2f}", limit_price=px or "",
+                           idem_key=idem)
+                    return
+
+                # Resting sells that would starve this one of shares.
+                #
+                # FETCHED LAZILY, ONCE. This used to reference an `orders_df` that was
+                # never defined in main() — a NameError that crashed the engine the
+                # FIRST time a SELL triggered, on 2026-10-06. It had gone unnoticed
+                # because the only earlier trigger was a BUY, which never reaches this
+                # branch. Fetching here rather than up front keeps the cost on the
+                # path that actually needs it.
+                conflicts, cnote = ([], "")
+                if n["Side"] == "SELL" and not args.no_cancel:
+                    if orders_df is None:
+                        try:
+                            from stocks_orders import build_orders_table
+                            orders_df = build_orders_table(client, open_only=True,
+                                                           restrict_to_tickers=False,
+                                                           log=_log)
+                            _log(f"   open orders at Schwab: "
+                                 f"{0 if orders_df is None else len(orders_df)}")
+                        except Exception as e:
+                            # Fail CLOSED. Not knowing what rests at Schwab means not
+                            # knowing whether the shares are free, and placing anyway
+                            # is how an exit fails at the moment it matters.
+                            finish("BLOCKED", f"NO_OPEN_ORDERS: cannot read resting "
+                                              f"orders ({type(e).__name__}: {e}) — not "
+                                              f"placing without knowing what they hold",
+                                   trigger_close=f"{close:.2f}", submit_cleared="1")
+                            return
+                    held = (acct_state or {}).get("positions", {}).get(
+                        (n["Acct"], n["Ticker"]), 0.0)
+                    conflicts, cnote = conflicting_sells(orders_df, n["Acct"],
+                                                         n["Ticker"], held,
+                                                         float(n["Qty"]))
+                    if cnote:
+                        _log(f"   {cnote}")
+
+                oid, snote, certain_not_placed = submit(client, n, idem,
+                                                        conflicts=conflicts)
+                if conflicts and oid:
+                    snote += (f" · cancelled {len(conflicts)} resting sell(s) first: "
+                              + ", ".join(c["id"] for c in conflicts))
+                if oid:
+                    n_sub += 1
+                    if n_sub >= cfg.WARN_SUBMISSIONS_PER_DAY:
+                        _log(f"⚠️  that was order {n_sub} of a possible "
+                             f"{cfg.MAX_SUBMISSIONS_PER_DAY} today")
+                    notional_today += float(n["Qty"]) * float(n["Limit_Price"] or close)
+                    finish("SUBMITTED", snote, trigger_close=f"{close:.2f}",
+                           idem_key=idem, schwab_order_id=oid, submit_attempted="1")
+                else:
+                    # CLEAR THE WRITE-AHEAD when submit is certain nothing was sent.
+                    # The marker exists to catch a crash mid-call; treating a clean
+                    # rejection the same way made the row permanently unretryable and
+                    # then overwrote the real reason with "already submitted as (id
+                    # unknown)" on the next cycle. Observed on LITE, 2026-10-06.
+                    finish("BLOCKED", snote, trigger_close=f"{close:.2f}", idem_key=idem,
+                           submit_cleared="1" if certain_not_placed else "")
+                    if certain_not_placed:
+                        _log("   nothing reached Schwab — this row can trigger again")
+
+
+            def start_funding(n, fp, fund, close):  # noqa: E306
+                """Sell the parked shares this BUY needs. The BUY itself is
+                placed by handle_funding once every sale has FILLED."""
+                nonlocal n_sub, notional_today
+                import reserve_funding as rf
+                placed, plan_txt = [], []
+                for i, sell in enumerate(fund["sells"], start=1):
+                    fid = f"{n['Row_ID']}.fund{i}"
+                    fn = {"Row_ID": fid, "Acct": n["Acct"], "Ticker": sell["vehicle"],
+                          "Side": "SELL", "Qty": f"{sell['shares']:.2f}",
+                          "Limit_Price": "", "Trigger_Price": "", "Close_Is": "",
+                          "Trigger_Ticker": "", "Expires_On": "", "_funding": True}
+                    txt = (f"sell {sell['shares']} {sell['vehicle']} "
+                           f"(~${sell['shares'] * sell['price']:,.2f})")
+                    block = check_guards(fn, sell["price"], n_sub, notional_today,
+                                         acct_state)
+                    if block:
+                        plan_txt.append(f"{txt} BLOCKED: {block}")
+                        break
+                    if not cfg.LIVE_TRADING:
+                        plan_txt.append(f"would {txt}")
+                        continue
+                    idem = oc.idempotency_key(fid, fp)
+                    base = dict(row_id=fid, fingerprint=fp, acct=n["Acct"],
+                                ticker=sell["vehicle"], side="SELL",
+                                close_is=f"FUNDING {n['Ticker']}",
+                                qty=fn["Qty"], idem_key=idem)
+                    append_ledger(dict(base, state="TRIGGERED",
+                                       note=f"funding {n['Row_ID']}",
+                                       submit_attempted="1"))
+                    oid, snote, certain = submit(client, fn, idem)
+                    if oid:
+                        n_sub += 1
+                        notional_today += sell["shares"] * sell["price"]
+                        append_ledger(dict(base, state="SUBMITTED", note=snote,
+                                           schwab_order_id=oid, submit_attempted="1"))
+                        rf.record(n["Row_ID"], fid, n["Acct"], n["Ticker"], sell,
+                                  fund["budget"], fund["cash"], note=fund["note"])
+                        placed.append(fid)
+                        plan_txt.append(f"{txt}: order {oid}")
+                        continue
+                    append_ledger(dict(base, state="BLOCKED", note=snote,
+                                       submit_attempted="1",
+                                       submit_cleared="1" if certain else ""))
+                    plan_txt.append(f"{txt} FAILED: {snote}")
+                    if not certain:
+                        # It may be at Schwab. Track it like a live sale so the
+                        # same parcel is never sold a second time.
+                        placed.append(fid)
+                        rf.record(n["Row_ID"], fid, n["Acct"], n["Ticker"],
+                                  sell, fund["budget"], fund["cash"],
+                                  note="SUBMIT_UNKNOWN " + fund["note"])
+                    break
+                head = f"close {close:.2f} fired. {fund['note']}. "
+                if not cfg.LIVE_TRADING:
+                    finish("TRIGGERED", "DRY RUN — " + head + "; ".join(plan_txt)
+                           + f". Then BUY {n['Ticker']} with the cash.",
+                           trigger_close=f"{close:.2f}")
+                elif placed:
+                    finish("FUNDING", "💱 " + head + "; ".join(plan_txt)
+                           + f". BUY {n['Ticker']} goes in once the sale fills.",
+                           trigger_close=f"{close:.2f}")
+                else:
+                    finish("BLOCKED", "FUNDING_SELL_FAILED: " + head
+                           + "; ".join(plan_txt) + ". Nothing was sold; the row "
+                           "tries again next cycle.", trigger_close=f"{close:.2f}")
+
+            def handle_funding(n, fp):  # noqa: E306
+                """Wait for the funding sale; then unpark, true up the reserve
+                and place the BUY with the cash that is really there."""
+                import reserve_funding as rf
+                plan = rf.read_plan(n["Row_ID"])
+                if not plan:
+                    finish("VOID", "FUNDING record missing (funding.csv) — check "
+                                   "the account and use a new row")
+                    return
+                fills, waiting = {}, []
+                for sell in plan["sells"]:
+                    st = states.get(sell["fund_row_id"], {})
+                    name = st.get("state", "")
+                    q, fpx = rf.fill_from_note(st.get("note", ""))
+                    if name == "FILLED" or (name in cfg.TERMINAL_STATES and q > 0):
+                        fills[sell["fund_row_id"]] = (q or sell["qty"], fpx)
+                    elif name not in cfg.TERMINAL_STATES:
+                        waiting.append(f"{sell['qty']:g} {sell['vehicle']} "
+                                       f"({st.get('schwab_order_id') or name or 'pending'})")
+                if waiting:
+                    note_only("⏳ FUNDING — waiting for the sale of "
+                              + ", ".join(waiting) + f" to fill; then BUY {n['Ticker']}")
+                    return
+                done = rf.settle(plan, fills, log=_log)
+                if done:
+                    _log(f"   {rid:<26} funding settled: {'; '.join(done)}")
+                px = _num_or_none(n["Limit_Price"]) or quote_price(client, n["Ticker"])
+                if not px:
+                    note_only(f"⏳ FUNDING — sale done, no quote for {n['Ticker']} yet")
+                    return
+                import cash_reserve as cr
+                try:
+                    vehicles = rf.owner_vehicles(n["Acct"], n["Ticker"])
+                    prices = price_quotes(client, vehicles) if vehicles else {}
+                    held = rf.parcels(n["Acct"], n["Ticker"], prices)
+                    cash_now = rf.cash_part(cr.balance_of(n["Acct"], n["Ticker"]), held)
+                except Exception as e:                       # noqa: BLE001
+                    note_only(f"⏳ FUNDING — cannot value the reserve yet: {e}")
+                    return
+                spend = min(plan["budget"], cash_now)
+                shares = int(spend // px)
+                if shares <= 0:
+                    finish("VOID", f"BUDGET_TOO_SMALL after the sale: ${spend:,.2f} "
+                                   f"buys 0 {n['Ticker']} at {px:,.2f}. The cash "
+                                   f"stays in the reserve.")
+                    return
+                n["Qty"] = f"{shares:.2f}"
+                block = check_guards(n, px, n_sub, notional_today, acct_state)
+                if block and block.startswith("INSUFFICIENT_CASH"):
+                    note_only(f"⏳ FUNDING — sale filled; waiting for the cash to "
+                              f"show ({block})")
+                    return
+                if block:
+                    finish("VOID", f"FUNDED_BUY_BLOCKED: {block}. The sale went "
+                                   f"through and the cash is in the reserve; "
+                                   f"use a new row to buy.")
+                    return
+                note_only(f"▶ funded: ${spend:,.2f} ÷ {px:,.2f} → {shares} "
+                          f"{n['Ticker']}")
+                place_now(n, px, fp)
+
             prior = states.get(rec["Row_ID"], {})
 
             # ALREADY SUBMITTED — never send it again. SUBMITTED is a live state
@@ -1302,6 +1607,13 @@ def main() -> int:
                                "editing a live row.")
                 continue
 
+            # 2b. FUNDING. This BUY already fired and the engine is selling
+            #     shares parked for it (reserve_funding). Not re-triggered and
+            #     not expired: the decision was made; only the money is moving.
+            if prior.get("state") == "FUNDING":
+                handle_funding(n, fp)
+                continue
+
             # 3. Expiry.
             why = expired(n)
             if why:
@@ -1394,9 +1706,28 @@ def main() -> int:
             #     consulted by the order path — PROJECT_PLAN §4 has carried "the
             #     reserve gate is not wired in" as a defect since it was written.
             kind = oc.qty_kind(n["Qty"])
-            if kind in ("dollars", "reserve"):
-                px_for_qty = _num_or_none(n["Limit_Price"]) or close
-                if kind == "dollars":
+            if kind in ("dollars", "reserve", "percent"):
+                # The price of what is BOUGHT. `close` is the watched
+                # ticker's, which is a different stock on a Trigger_Ticker row.
+                px_for_qty = _num_or_none(n["Limit_Price"]) or (
+                    close if watch == n["Ticker"]
+                    else quote_price(client, n["Ticker"]))
+                if not px_for_qty:
+                    _log(f"   {rid:<26} ARMED      no price for {n['Ticker']}")
+                    continue
+                # PARKED SHARES (2026-12-08): when part of this ticker's reserve
+                # sits in another stock, cash first, then sell just enough of it.
+                fund = funding_plan(client, n, log=_log) if n["Side"] == "BUY" else None
+                if fund and fund.get("error"):
+                    finish("BLOCKED", fund["error"], trigger_close=f"{close:.2f}")
+                    continue
+                if fund and fund["sells"]:
+                    start_funding(n, fp, fund, close)
+                    continue
+                if fund:
+                    budget = fund["budget"]
+                    src = f"${budget:,.2f} from reserve cash ({fund['note']})"
+                elif kind == "dollars":
                     budget = float(n["Qty"].lstrip("$"))
                     src = f"${budget:,.2f} budget"
                 else:
@@ -1405,7 +1736,7 @@ def main() -> int:
                                               log=lambda *_: None)
                     if not res.get("allowed"):
                         finish("BLOCKED",
-                               f"NO_RESERVE: {res.get('reason')}. A RESERVE row "
+                               f"NO_RESERVE: {res.get('reason')}. A {n['Qty']} row "
                                f"needs the ticker fenced — until then there is no "
                                f"pot to spend and no way to tell this apart from "
                                f"spending the whole account.",
@@ -1413,6 +1744,10 @@ def main() -> int:
                         continue
                     budget = float(res.get("available") or 0.0)
                     src = f"${budget:,.2f} reserved"
+                    if kind == "percent":
+                        pct = float(n["Qty"].rstrip("%"))
+                        budget *= pct / 100.0
+                        src = f"{pct:g}% of {src} = ${budget:,.2f}"
                 shares = int(budget // px_for_qty) if px_for_qty > 0 else 0
                 if shares <= 0:
                     finish("BLOCKED",
@@ -1424,97 +1759,7 @@ def main() -> int:
                 note_only(f"▶ {src} ÷ {px_for_qty:,.2f} → {shares} whole share(s)")
                 n["Qty"] = f"{shares:.2f}"
 
-            # 6. Triggered. Every guard again, now with the close.
-            block = check_guards(n, close, n_sub, notional_today, acct_state)
-            if block:
-                finish("BLOCKED", block, trigger_close=f"{close:.2f}")
-                continue
-
-            # 7. Write-ahead BEFORE the call, so a crash mid-submit is detectable
-            #    rather than silently repeatable.
-            idem = oc.idempotency_key(n["Row_ID"], fp)
-            append_ledger(dict(row_id=n["Row_ID"], fingerprint=fp,
-                               state="TRIGGERED", note=f"close {close:.2f}",
-                               acct=n["Acct"], ticker=n["Ticker"], side=n["Side"],
-                               close_is=n["Close_Is"],
-                               qty=n["Qty"], trigger_price=n["Trigger_Price"],
-                               limit_price=n["Limit_Price"],
-                               trigger_close=f"{close:.2f}", idem_key=idem,
-                               submit_attempted="1" if cfg.LIVE_TRADING else ""))
-
-            if not cfg.LIVE_TRADING:
-                # Validate against Schwab rather than merely asserting we would
-                # have. A dry run that never touches the broker cannot tell you the
-                # payload is wrong, which is the failure it most needs to catch.
-                px, why = resolve_limit(client, n, log=_log)
-                ok, pnote = preview(client, n, log=_log)
-                finish("TRIGGERED" if ok else "BLOCKED",
-                       f"DRY RUN at close {close:.2f} — would place GTC LIMIT "
-                       f"{px if px else '??'} ({cfg.ORDER_SESSION}) ({why}). "
-                       f"{pnote}. "
-                       f"Set ORDER_ENGINE_LIVE=1 to place for real.",
-                       trigger_close=f"{close:.2f}", limit_price=px or "",
-                       idem_key=idem)
-                continue
-
-            # Resting sells that would starve this one of shares.
-            #
-            # FETCHED LAZILY, ONCE. This used to reference an `orders_df` that was
-            # never defined in main() — a NameError that crashed the engine the
-            # FIRST time a SELL triggered, on 2026-10-06. It had gone unnoticed
-            # because the only earlier trigger was a BUY, which never reaches this
-            # branch. Fetching here rather than up front keeps the cost on the
-            # path that actually needs it.
-            conflicts, cnote = ([], "")
-            if n["Side"] == "SELL" and not args.no_cancel:
-                if orders_df is None:
-                    try:
-                        from stocks_orders import build_orders_table
-                        orders_df = build_orders_table(client, open_only=True,
-                                                       restrict_to_tickers=False,
-                                                       log=_log)
-                        _log(f"   open orders at Schwab: "
-                             f"{0 if orders_df is None else len(orders_df)}")
-                    except Exception as e:
-                        # Fail CLOSED. Not knowing what rests at Schwab means not
-                        # knowing whether the shares are free, and placing anyway
-                        # is how an exit fails at the moment it matters.
-                        finish("BLOCKED", f"NO_OPEN_ORDERS: cannot read resting "
-                                          f"orders ({type(e).__name__}: {e}) — not "
-                                          f"placing without knowing what they hold",
-                               trigger_close=f"{close:.2f}", submit_cleared="1")
-                        continue
-                held = (acct_state or {}).get("positions", {}).get(
-                    (n["Acct"], n["Ticker"]), 0.0)
-                conflicts, cnote = conflicting_sells(orders_df, n["Acct"],
-                                                     n["Ticker"], held,
-                                                     float(n["Qty"]))
-                if cnote:
-                    _log(f"   {cnote}")
-
-            oid, snote, certain_not_placed = submit(client, n, idem,
-                                                    conflicts=conflicts)
-            if conflicts and oid:
-                snote += (f" · cancelled {len(conflicts)} resting sell(s) first: "
-                          + ", ".join(c["id"] for c in conflicts))
-            if oid:
-                n_sub += 1
-                if n_sub >= cfg.WARN_SUBMISSIONS_PER_DAY:
-                    _log(f"⚠️  that was order {n_sub} of a possible "
-                         f"{cfg.MAX_SUBMISSIONS_PER_DAY} today")
-                notional_today += float(n["Qty"]) * float(n["Limit_Price"] or close)
-                finish("SUBMITTED", snote, trigger_close=f"{close:.2f}",
-                       idem_key=idem, schwab_order_id=oid, submit_attempted="1")
-            else:
-                # CLEAR THE WRITE-AHEAD when submit is certain nothing was sent.
-                # The marker exists to catch a crash mid-call; treating a clean
-                # rejection the same way made the row permanently unretryable and
-                # then overwrote the real reason with "already submitted as (id
-                # unknown)" on the next cycle. Observed on LITE, 2026-10-06.
-                finish("BLOCKED", snote, trigger_close=f"{close:.2f}", idem_key=idem,
-                       submit_cleared="1" if certain_not_placed else "")
-                if certain_not_placed:
-                    _log("   nothing reached Schwab — this row can trigger again")
+            place_now(n, close, fp)
 
         # Mirror state back into the engine columns. Best effort: the ledger is the
         # record, the sheet is a view of it.

@@ -48,7 +48,7 @@ sys.path.insert(0, str(HERE))
 
 import orders_columns as oc                           # noqa: E402
 
-LIVE = ("", "ARMED", "WAITING", "TRIGGERED", "SUBMITTED")
+LIVE = ("", "ARMED", "WAITING", "TRIGGERED", "SUBMITTED", "FUNDING")
 DONE = ("FILLED", "BLOCKED", "EXPIRED", "VOID")
 
 LOCK = Path(os.getenv("ORDER_ENGINE_LOCK", "/tmp/order_engine.lock"))

@@ -118,6 +118,8 @@ def qty_kind(qty: str) -> str:
         return "reserve"
     if q.startswith("$"):
         return "dollars"
+    if q.endswith("%"):
+        return "percent"
     return "shares"
 
 # Row_ID is the replay key, so it must be a stable, typeable identity.
@@ -267,6 +269,7 @@ def normalize(intent: dict) -> dict:
     #   10          SHARES, as always
     #   $730        DOLLARS — buy as many whole shares as that affords
     #   RESERVE     whatever is fenced for this ticker right now
+    #   50%         that share of the reserve (BUY only)
     #   (blank)     chained rows only: the parent's filled QUANTITY
     #
     # RESERVE is the one that closes his loop, and it needs the ticker fenced:
@@ -275,8 +278,22 @@ def normalize(intent: dict) -> dict:
     # what came in. Resolved at FIRE time, never now — the price it converts
     # at is not knowable when the row is typed.
     raw_qty = _s(intent.get("Qty"))
+    # PERCENT OF THE RESERVE, 2026-12-08: *"buy with 50% of parked/cash or
+    # $ amount specified - so then dont buy all reserved"*. BUY only: half of
+    # a reserve means something, half of "what you hold" on a sell is a
+    # different instruction nobody has asked for.
+    m_pct = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", raw_qty)
     if raw_qty.upper() == QTY_RESERVE:
         out["Qty"] = QTY_RESERVE
+    elif m_pct:
+        pct = float(m_pct.group(1))
+        if not 0 < pct <= 100:
+            raise IntentError(f"Qty {raw_qty!r} must be a percent above 0 and "
+                              f"at most 100, e.g. 50%")
+        if out["Side"] != "BUY":
+            raise IntentError(f"Qty {raw_qty!r}: a percent means a share of the "
+                              f"ticker's reserve, so it is for BUY rows only")
+        out["Qty"] = f"{pct:g}%"
     elif raw_qty.startswith("$"):
         # Handled BEFORE _f2, which strips "$" and would read $730 as 730
         # SHARES — a 10x order on a $75 stock, silently.
@@ -290,7 +307,7 @@ def normalize(intent: dict) -> dict:
         if not qty:
             if not after:
                 raise IntentError(
-                    "Qty must be shares (10), dollars ($730), RESERVE, or — "
+                    "Qty must be shares (10), dollars ($730), RESERVE, 50%, or — "
                     f"on a chained row only — blank to inherit the parent's "
                     f"filled quantity ({CHAIN_FIELD} is empty here)")
         elif float(qty) <= 0:

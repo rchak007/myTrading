@@ -153,7 +153,9 @@ LEDGER = STATE_DIR / "order_ledger.csv"       # append-only, the real record
 AUDIT = STATE_DIR / "order_audit.log"         # one JSON object per line
 
 # States a row can hold. Terminal ones are never re-evaluated.
-LIVE_STATES = {"ARMED", "TRIGGERED", "SUBMITTED", "BLOCKED"}
+# FUNDING (2026-12-08): a BUY fired, and the engine is selling shares parked
+# for it before buying. Live: an edit to the row VOIDs it like any other.
+LIVE_STATES = {"ARMED", "TRIGGERED", "SUBMITTED", "BLOCKED", "FUNDING"}
 TERMINAL_STATES = {"FILLED", "CANCELLED", "EXPIRED", "VOID", "REJECTED"}
 
 

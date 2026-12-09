@@ -231,7 +231,7 @@ def park(account, owner, vehicle, qty, *, cash=None, reason="",
     return outstanding(account, owner, vehicle, path)
 
 
-def unpark(account, owner, vehicle, qty, *, reason="",
+def unpark(account, owner, vehicle, qty, *, reason="", ref="",
            path: Path = PARKED_PATH, log=print) -> float:
     """Release some or all of a parcel — the vehicle was sold for the owner."""
     qty = float(qty)
@@ -245,7 +245,7 @@ def unpark(account, owner, vehicle, qty, *, reason="",
         raise ValueError(
             f"{acct(account)}/{tkr(owner)} has only {cur:g} {tkr(vehicle)} "
             f"parked; cannot unpark {qty:g}")
-    _append(account, owner, vehicle, qty, "UNPARK", reason=reason,
+    _append(account, owner, vehicle, qty, "UNPARK", reason=reason, ref=ref,
             path=path, log=log)
     return outstanding(account, owner, vehicle, path)
 
