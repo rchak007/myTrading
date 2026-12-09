@@ -802,7 +802,7 @@ def flywheel() -> Path:
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, 14, h], fill=AMBER)
 
-    d.text((78, 76), "THE SATY FLYWHEEL", font=font(62, True),
+    d.text((78, 76), "SATY TRADING FLYWHEEL", font=font(62, True),
            fill=AMBER, anchor="lm")
     d.text((78, 136),
            "Premium is fuel, not the goal. Every cycle moves money to the right.",
