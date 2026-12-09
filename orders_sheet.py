@@ -1779,10 +1779,13 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
     # IO-FUND tag: on the I/O Fund list but NOT on Beth's (Chakravarti,
     # 2026-12-05). BETH wins where a name is on both.
     io_fund = _beth_tickers(name="IO_FUND", log=lambda *_: None) - beth
-    watch_only = sorted(beth - set(str(t).upper() for t in order))
+    # Unheld IO-FUND names get a block too, not just Beth's (Chakravarti,
+    # 2026-12-09: "i need them on dashboard even if i have 0 qty"). Before
+    # this they fell through to REST-DASHBOARD and the tag never showed.
+    watch_only = sorted((beth | io_fund) - set(str(t).upper() for t in order))
     if watch_only:
-        print(f"{len(watch_only)} Beth ticker(s) not held, listed as "
-              f"watchlist: {', '.join(watch_only)}")
+        print(f"{len(watch_only)} Beth / IO-FUND ticker(s) not held, listed "
+              f"as watchlist: {', '.join(watch_only)}")
 
     # `only` renders EXACTLY these tickers and nothing else — the mechanism
     # behind REST-DASHBOARD. Every one of them is unheld by construction, so
@@ -2545,7 +2548,8 @@ def write_due_tab(book, positions, log=print, **kw) -> int:
     for t in all_tickers():
         where.setdefault(str(t).upper(), "REST-DASHBOARD")
     try:
-        for t in _beth_tickers(log=lambda *_: None):
+        for t in (_beth_tickers(log=lambda *_: None)
+                  | _beth_tickers(name="IO_FUND", log=lambda *_: None)):
             where[str(t).upper()] = "DASHBOARD"
     except Exception:                                    # noqa: BLE001
         pass
@@ -2879,6 +2883,7 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
         shown = set(positions.loc[positions["Acct"] != TOTAL,
                                   "Ticker"].astype(str).str.upper())
         shown |= _beth_tickers(log=lambda *_: None)
+        shown |= _beth_tickers(name="IO_FUND", log=lambda *_: None)
         write_rest_dashboard(book, positions, shown, log=log, quotes=quotes,
                              signals_df=signals_df, intents_df=intents,
                              options=opts, hyper=hyper)
