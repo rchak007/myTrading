@@ -360,7 +360,7 @@ def test_bar_note_explains_quiet_bars_and_steps():
     n = len(e.s["steps"])
     e.on_bar(at(10, 10, 20), b2, rib(7332, ema8=7300), None)
     note = e.bar_note(b2, rib(7332, ema8=7300), "WAIT", e.s["steps"][n:])
-    assert note.startswith("#5 CALL TRIGGER") and "#11 CONFIRMED" in note
+    assert note.startswith("#5 CALL TRIGGER") and "#11 SETUP OK" in note
     assert e.s["phase"] == "ARMED"
     # armed, bar stays well above the 8 EMA: says how far and what's needed
     b3 = {**bar(10, 20, 7332, 7345, 7335, 7340), "t": at(10, 10)}

@@ -389,7 +389,7 @@ class Engine:
             s["phase"], s["side"], s["last_skip"] = "ARMED", side, None
             ema8 = rib["ema8"]
             self.step(11, now,
-                      f"CONFIRMED. Now waiting for the pullback: a 10-min bar "
+                      f"SETUP OK - not in yet. Waiting for the pullback: a 10-min bar "
                       f"that dips to the 8 EMA ({_f(ema8)}, tolerance "
                       f"{_f(PULLBACK_TOL_ATR * s['atr'], 1)} pts) and still closes "
                       f"{word} {_f(trig)}. Don't chase.")

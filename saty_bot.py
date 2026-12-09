@@ -270,7 +270,7 @@ GREEN, RED, AMBER, BLUE, GREY = "#1e8e3e", "#d93025", "#e37400", "#1a73e8", "#5f
 
 
 BADGE_EMOJI = {
-    "PASS": "✅", "FAIL": "❌", "CONFIRMED": "🎯", "ENTRY": "🚀", "BOUGHT": "🛒",
+    "PASS": "✅", "FAIL": "❌", "SETUP OK": "🎯", "ENTRY": "🚀", "BOUGHT": "🛒",
     "EXIT": "🚪", "LOCKED": "🔒", "TRIM": "✂️", "SKIPPED": "⏭️", "CANCELLED": "🚫",
     "STOPPED": "🛑", "HALF SIZE": "⚠️", "RETRY": "🔁", "RESTART": "🔄",
     "REFUSED": "⛔", "MANUAL": "✋", "HOLDING": "⏳", "TRIGGER": "⚡",
@@ -302,7 +302,7 @@ def _verdict(step: dict) -> tuple[str, str, str]:
     if sold:
         return "SOLD", (GREEN if sold.group(1) == "+" else RED), t
     table = [
-        ("CONFIRMED", "CONFIRMED", GREEN), ("PULLBACK", "ENTRY", GREEN),
+        ("SETUP OK", "SETUP OK", BLUE), ("PULLBACK", "ENTRY", GREEN),
         ("PAPER BUY", "BOUGHT", GREEN), ("RUNNER EXIT", "EXIT", GREEN),
         ("61.8% HIT", "LOCKED", GREEN), ("TRIM", "TRIM", GREEN),
         ("SKIPPED", "SKIPPED", RED), ("CANCELLED", "CANCELLED", AMBER),
