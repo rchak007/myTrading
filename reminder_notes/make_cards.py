@@ -17,6 +17,7 @@ reminder email:
     12-covered-calls-by-ticker.png  calm / normal / wild: delta + expiry
     13-cash-secured-puts.png        CSP rules: strike at the Fib buy level
     14-csp-by-ticker.png            CSP delta + expiry for his put names
+    15-trading-flywheel.png         premium → growth → assets (ANT, SPCX)
 
     .venv/bin/python reminder_notes/make_cards.py
 
@@ -46,6 +47,7 @@ OUT_CC = HERE / "11-covered-calls.png"
 OUT_CC_TICK = HERE / "12-covered-calls-by-ticker.png"
 OUT_CSP = HERE / "13-cash-secured-puts.png"
 OUT_CSP_TICK = HERE / "14-csp-by-ticker.png"
+OUT_FLYWHEEL = HERE / "15-trading-flywheel.png"
 W, H = 1600, 1120
 
 BG = (13, 13, 16)
@@ -788,9 +790,65 @@ def cash_secured_puts_by_ticker() -> Path:
     return OUT_CSP_TICK
 
 
+def flywheel() -> Path:
+    """The trading flywheel (a course slide, "Episode 2: A Trading Flywheel"),
+    redrawn with his own wheel in it, 2026-12-08: *"I do some covered calls
+    and secured puts, gather the premium, and getting it accumulate into
+    Anthropic or SpaceX."* Drawn rather than pasted so the circles name what
+    HE does in each, not the slide's generic labels.
+    """
+    w, h = 1600, 1000
+    img = Image.new("RGB", (w, h), BG)
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, 14, h], fill=AMBER)
+
+    d.text((78, 76), "THE TRADING FLYWHEEL", font=font(62, True),
+           fill=AMBER, anchor="lm")
+    d.text((78, 136),
+           "Premium is fuel, not the goal. Every cycle moves money to the right.",
+           font=font(30), fill=WHITE, anchor="lm")
+    d.line([(78, 180), (w - 78, 180)], fill=LINE, width=2)
+
+    r, cy = 190, 520
+    circles = [
+        (300, "CASH", TEAL, ["Covered calls", "Cash-secured puts", "(+ day trades)"]),
+        (800, "GROWTH", VIOLET, ["Swing trades", "Position trades", "Fib dip ladder"]),
+        (1300, "ASSETS", GREEN, ["ANT · SPCX", "Core holdings", "Savings"]),
+    ]
+    for cx, name, colour, lines in circles:
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=colour, width=6)
+        d.text((cx, cy - 78), name, font=font(40, True), fill=colour, anchor="mm")
+        for i, t in enumerate(lines):
+            d.text((cx, cy - 8 + i * 44), t, font=font(28), fill=WHITE,
+                   anchor="mm")
+
+    def arrow(x1, x2, y, colour, label, up):
+        d.line([(x1, y), (x2, y)], fill=colour, width=5)
+        tip = x2 if x2 > x1 else x2
+        s = 1 if x2 > x1 else -1
+        d.polygon([(tip, y), (tip - s * 22, y - 13), (tip - s * 22, y + 13)],
+                  fill=colour)
+        d.text(((x1 + x2) / 2, y + (-34 if up else 34)), label,
+               font=font(24, True), fill=colour, anchor="mm")
+
+    # Forward flow along the bottom, under the circles.
+    arrow(300, 780, cy + r + 52, TEAL, "premium flows to growth", up=False)
+    arrow(800, 1280, cy + r + 112, VIOLET, "gains flow to assets", up=False)
+    # Rebalance goes back the other way, over the top.
+    arrow(1300, 320, cy - r - 40, MUTED, "rebalance as net worth grows", up=True)
+
+    d.text((78, 920),
+           "Your wheel today: CC + CSP premium → buy ANT / SPCX. Don't let "
+           "premium sit idle in Cash.",
+           font=font(25), fill=(253, 230, 138), anchor="lm")
+
+    img.save(OUT_FLYWHEEL, optimize=True)
+    return OUT_FLYWHEEL
+
+
 if __name__ == "__main__":
     for p in (main(), buy_cheap(), catch_winners(), benter(), vix_regime(),
               market_cycle(), fib_sizing(), fib_trim(), covered_calls(),
               covered_calls_by_ticker(), cash_secured_puts(),
-              cash_secured_puts_by_ticker()):
+              cash_secured_puts_by_ticker(), flywheel()):
         print(f"wrote {p.name:<24} ({p.stat().st_size/1024:.0f} KB)")
