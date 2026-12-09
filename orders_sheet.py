@@ -2497,6 +2497,20 @@ def due_rows(book_tickers, held, log=print, notes_path=None) -> tuple[list, dict
     return rows, marks
 
 
+
+def _write_then_trim(ws, rows) -> None:
+    """Overwrite from A1, then clear only the rows below the new end.
+
+    Clearing the whole tab FIRST meant a failed write left it blank — the
+    DUE tab was found that way 2026-12-09. Rows are padded to full width so
+    a shorter new row still overwrites the old row's trailing cells.
+    """
+    body = [list(r) + [""] * (DASH_WIDTH - len(r)) for r in rows]
+    ws.update(values=body, range_name=f"A1:{_last_col()}{len(body)}",
+              value_input_option="USER_ENTERED")
+    if ws.row_count > len(body):
+        ws.batch_clear([f"A{len(body) + 1}:{_last_col()}{ws.row_count}"])
+
 def write_due_tab(book, positions, log=print, **kw) -> int:
     """DUE: every ticker on the three dashboards, ordered by what is overdue.
 
@@ -2555,9 +2569,15 @@ def write_due_tab(book, positions, log=print, **kw) -> int:
     if int(getattr(ws, "row_count", 0) or 0) < need:
         ws.resize(rows=need)
     last = chr(ord("A") + len(DUE_HDR) - 1)
-    ws.batch_clear([f"A1:{last}{ws.row_count}"])
+    # WRITE FIRST, THEN CLEAR ONLY WHAT IS BELOW. It used to clear the whole
+    # tab and then write; 2026-12-09 the write failed after the clear and
+    # Chakravarti found DUE blank ("My due tab has gone blank??"). Now a
+    # failed write leaves the previous cycle's list in place, and the clear
+    # can only ever remove rows past the new end.
     ws.update(values=rows, range_name=f"A1:{last}{len(rows)}",
               value_input_option="USER_ENTERED")
+    if ws.row_count > len(rows):
+        ws.batch_clear([f"A{len(rows) + 1}:{last}{ws.row_count}"])
     _paint_due(ws, marks, last, log)
     log(f"DUE: {len(where)} ticker(s)")
     return len(where)
@@ -2626,9 +2646,7 @@ def write_rest_dashboard(book, positions, shown, log=print, **kw) -> int:
     need = len(rows) + 50
     if int(getattr(ws, "row_count", 0) or 0) < need:
         ws.resize(rows=need)
-    ws.batch_clear([f"A1:{_last_col()}{ws.row_count}"])
-    ws.update(values=rows, range_name=f"A1:{_last_col()}{len(rows)}",
-              value_input_option="USER_ENTERED")
+    _write_then_trim(ws, rows)
     _paint(ws, marks, log)
     log(f"REST-DASHBOARD: {len(rest)} ticker(s) not on the Dashboard")
     return len(rest)
@@ -2675,9 +2693,7 @@ def write_crypto_dashboard(book, positions, log=print, **kw) -> int:
     need = len(rows) + 50
     if int(getattr(ws, "row_count", 0) or 0) < need:
         ws.resize(rows=need)
-    ws.batch_clear([f"A1:{_last_col()}{ws.row_count}"])
-    ws.update(values=rows, range_name=f"A1:{_last_col()}{len(rows)}",
-              value_input_option="USER_ENTERED")
+    _write_then_trim(ws, rows)
     _paint(ws, marks, log)
     log(f"CRYPTO: {len(tickers)} ticker(s)")
     return len(tickers)
