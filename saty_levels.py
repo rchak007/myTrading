@@ -64,18 +64,75 @@ def wilder(values, length):
     return v
 
 
-def atr_levels(daily, length: int = 14) -> dict | None:
-    """Saty ATR Levels, Day mode, from COMPLETED daily bars.
+# The indicator's "Trading Type". Each one is the same arithmetic on a bigger
+# bar: Day = daily ATR anchored on yesterday's close, Multiday = weekly ATR on
+# last week's close, and so on. User, 2026-12-10: "tomorrow ... lets use Swing
+# more and 1 hr chart" — so the mode is a parameter, not baked in.
+MODES = {"day": "D", "multiday": "W", "swing": "M", "position": "Q",
+         "longterm": "Y"}
 
-    Returns {"prev_close", "atr", "levels": {name: (up, down)}} or None if
-    there is not enough history.
+
+def _period_key(d, code):
+    if code == "D":
+        return d
+    if code == "W":
+        y, w, _ = d.isocalendar()
+        return (y, w)
+    if code == "M":
+        return (d.year, d.month)
+    if code == "Q":
+        return (d.year, (d.month - 1) // 3)
+    return d.year
+
+
+def resample(daily, mode: str = "day", asof=None):
+    """Daily bars -> COMPLETED bars of the mode's period.
+
+    `asof` is the session the levels are for. Any period that contains it is
+    still running, so it is dropped: Swing on a Wednesday must anchor on LAST
+    month's close, exactly as the indicator does with "Use current close" off.
     """
+    code = MODES[mode]
+    if code == "D":
+        return [b for b in daily if asof is None or b["t"].date() < asof]
+    cur = _period_key(asof, code) if asof is not None else None
+    out, key = [], None
+    for b in daily:
+        k = _period_key(b["t"].date(), code)
+        if k == cur:
+            continue
+        if k != key:
+            out.append({"t": b["t"], "high": float(b["high"]),
+                        "low": float(b["low"]), "close": float(b["close"])})
+            key = k
+        else:
+            o = out[-1]
+            o["high"] = max(o["high"], float(b["high"]))
+            o["low"] = min(o["low"], float(b["low"]))
+            o["close"] = float(b["close"])
+            o["t"] = b["t"]
+    return out
+
+
+def atr_levels(daily, length: int = 14, mode: str = "day",
+               asof=None) -> dict | None:
+    """Saty ATR Levels from daily bars, in any Trading Type.
+
+    Day (default) is what the SPX bot uses: pass COMPLETED daily bars. For the
+    other modes, daily bars are rolled up into weeks / months / quarters /
+    years first (`resample`), dropping the period that contains `asof`.
+
+    Returns {"prev_close", "atr", "mode", "levels": {name: (up, down)}} or
+    None if there is not enough history (Long-term needs 15 years).
+    """
+    if mode != "day":
+        daily = resample(daily, mode, asof)
     if len(daily) < length + 1:
         return None
     atr = wilder(true_ranges(daily), length)
     pc = float(daily[-1]["close"])
     levels = {k: (pc + f * atr, pc - f * atr) for k, f in FIBS.items()}
-    return {"prev_close": pc, "atr": atr, "levels": levels}
+    return {"prev_close": pc, "atr": atr, "mode": mode, "levels": levels}
 
 
 def ema_series(values, length):

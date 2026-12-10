@@ -531,6 +531,26 @@ def test_no_order_endpoint_anywhere():
             assert bad not in src, f"{f} mentions {bad}"
 
 
+
+def test_modes_roll_daily_bars_up_and_drop_the_running_period():
+    from datetime import datetime, timedelta, date
+    start = datetime(2025, 1, 1)
+    daily = [{"t": start + timedelta(days=i), "high": 110 + (i % 7),
+              "low": 100, "close": 105 + (i % 3)} for i in range(800)]
+    asof = date(2027, 3, 11)
+    w = sl.resample(daily, "multiday", asof)
+    m = sl.resample(daily, "swing", asof)
+    # the running week / month is never part of the anchor
+    assert all(b["t"].date().isocalendar()[:2] != asof.isocalendar()[:2] for b in w)
+    assert m[-1]["t"].date() == date(2027, 2, 28)
+    assert m[-1]["high"] == max(b["high"] for b in daily
+                                if (b["t"].year, b["t"].month) == (2027, 2))
+    lv = sl.atr_levels(daily, mode="swing", asof=asof)
+    assert lv["mode"] == "swing" and lv["prev_close"] == m[-1]["close"]
+    assert lv["atr"] > sl.atr_levels(daily, mode="multiday", asof=asof)["atr"]
+    # Day mode is untouched: same answer with or without the new arguments
+    assert sl.atr_levels(daily[:-1]) == {**sl.atr_levels(daily[:-1], mode="day")}
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
