@@ -485,6 +485,16 @@ def main(no_push: bool = False):
     except Exception as e:
         log(f"⚠️  HHLL merge failed (continuing without it): {e}")
 
+    # ── 3b2. SATY swing read (Swing mode levels on the daily chart) ─────────
+    # Wrapped like HHLL: an addition to the picture must never cost the job.
+    try:
+        from saty_swing import attach_saty_columns
+        log("Computing SATY swing...")
+        df, saty_msg = attach_saty_columns(df, SIGNALS_TICKERS, log_fn=log)
+        log(saty_msg)
+    except Exception as e:
+        log(f"⚠️  SATY swing failed (continuing without it): {e}")
+
     # ── 3c. Compute ATH distance (% below all-time high) & fold in after price ──
     try:
         from ath import attach_ath_columns

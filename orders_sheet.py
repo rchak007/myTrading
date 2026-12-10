@@ -797,6 +797,33 @@ NOTES_TAB = os.getenv("GSHEET_NOTES_TAB", "NOTES")
 NOTES_SHOWN = 3
 _SHEET_NOTES: dict[str, list[tuple[str, str]]] = {}
 
+# SATY swing options, {TICKER: contract dict or None}, filled once per cycle
+# by load_saty_options() for READY tickers only — a chain per ticker per
+# cycle for ~60 names would spend the Schwab rate limit on rows that say WAIT.
+_SATY_OPTS: dict[str, dict | None] = {}
+
+
+def load_saty_options(client_wrapper, signals_df, tickers, log=print) -> None:
+    global _SATY_OPTS
+    _SATY_OPTS = {}
+    try:
+        import option_chain as oc
+        import saty_swing
+        if signals_df is None or "Saty_State" not in signals_df.columns:
+            return
+        want = {str(t).upper() for t in tickers}
+        hit = signals_df[(signals_df["Saty_State"] == "READY")
+                         & signals_df["Ticker"].astype(str).str.upper().isin(want)]
+        for _, r in hit.iterrows():
+            t = str(r["Ticker"]).upper()
+            ch = oc.fetch_chain(client_wrapper, t, days_out=65, log=log)
+            _SATY_OPTS[t] = (saty_swing.pick_option(ch, str(r["Saty_Side"]))
+                             if ch else None)
+        if len(hit):
+            log(f"SATY: option looked up for {len(hit)} READY ticker(s)")
+    except Exception as e:                               # noqa: BLE001
+        log(f"⚠️  SATY options skipped: {e}")
+
 
 def parse_sheet_notes(values) -> dict[str, list[tuple[str, str]]]:
     """{TICKER: [(date, text), ...]} from the tab's raw values, in tab order.
@@ -1598,6 +1625,39 @@ def _beth_tickers(log=print, name="BETH_FUNDS") -> set:
     return set()
 
 
+def _saty_rows(add, marks, ticker, signals_df, grp) -> None:
+    """The SATY section of one ticker block. Never raises."""
+    try:
+        import saty_swing
+        row = {}
+        if signals_df is not None and "Saty_State" in signals_df.columns:
+            hit = signals_df[signals_df["Ticker"].astype(str).str.upper()
+                             == str(ticker).upper()]
+            if len(hit):
+                row = hit.iloc[0].to_dict()
+        t = str(ticker).upper()
+        lines = saty_swing.dashboard_lines(
+            row, _SATY_OPTS.get(t),
+            option_note=("" if t in _SATY_OPTS
+                         else "option not looked up this cycle"))
+        held = 0.0
+        try:
+            g2 = grp[grp["Acct"] != TOTAL]
+            held = float(pd.to_numeric(g2["Qty"], errors="coerce").fillna(0).sum())
+        except Exception:                                # noqa: BLE001
+            pass
+        hint = saty_swing.holding_hint(row, held)
+        if hint:
+            lines.append(hint)
+        add([])
+        first = add(["", "SATY", lines[0]])
+        marks["label"].append(first)
+        for ln in lines[1:]:
+            add(["", "", ln])
+    except Exception as e:                               # noqa: BLE001
+        add(["", "SATY", f"— unavailable ({type(e).__name__}) —"])
+
+
 def build_dashboard(positions: pd.DataFrame, orders_df=None,
                     quotes: dict | None = None,
                     fenced: set | None = None,
@@ -1966,6 +2026,14 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
             marks["label"].append(r)
             if shown:
                 marks["note"].append(r)
+
+        # SATY, between NOTES and ORDERS (Chakravarti, 2026-12-10). Swing
+        # mode on the daily chart: CALL / PUT state, and for READY names the
+        # ~0.50 delta 30-45 day contract with the 0DTE playbook's stops.
+        # Main Dashboard only (`only` is None) — REST-DASHBOARD and CRYPTO
+        # are not his trading universe for this.
+        if only is None and want("ORDERS"):
+            _saty_rows(add, marks, ticker, signals_df, grp)
 
         # ORDERS. Skipped entirely on a tab that has no brokerage side to
         # it — the CRYPTO tab holds subnet alpha in a Bittensor wallet, and
@@ -2869,6 +2937,15 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
             + (f" · unreachable: {', '.join(bad)}" if bad else ""))
     except Exception as e:                               # noqa: BLE001
         log(f"⚠️  Hyperliquid skipped ({type(e).__name__}: {e})")
+
+    try:
+        dash_t = set(positions.loc[positions["Acct"] != TOTAL,
+                                   "Ticker"].astype(str).str.upper())
+        dash_t |= _beth_tickers(log=lambda *_: None)
+        dash_t |= _beth_tickers(name="IO_FUND", log=lambda *_: None)
+        load_saty_options(client_wrapper, signals_df, dash_t, log=log)
+    except Exception as e:                               # noqa: BLE001
+        log(f"⚠️  SATY options skipped: {e}")
 
     n_dash = write_dashboard(book, positions, orders_df, quotes, fenced,
                              log=log, signals_df=signals_df,
