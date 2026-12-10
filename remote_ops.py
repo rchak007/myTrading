@@ -191,6 +191,21 @@ def _pip_upgrade(arg):
             [pip, "show", pkg]]
 
 
+def _saty_replay_cmd(arg: str) -> list[str]:
+    """`saty_replay [10|3] [YYYY-MM-DD]` -> the replay command. Anything
+    else in the argument is ignored rather than passed on."""
+    bar, day = "3", None
+    for tok in (arg or "").replace(",", " ").split():
+        t = tok.upper().removesuffix("MIN").removesuffix("M")
+        if t in ("3", "10"):
+            bar = t
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", tok):
+            day = tok
+    cmd = [str(REPO / ".venv" / "bin" / "python"), str(REPO / "saty_replay.py"),
+           "--source", "schwab", "--email", "--bar", bar]
+    return cmd + (["--date", day] if day else [])
+
+
 VERBS = {
     # verb        builder      timeout(s)  needs_arg
     "ping":       (lambda a: [["date", "-Is"], ["echo", f"alive on {HOST}"]], 20, False),
@@ -228,6 +243,9 @@ VERBS = {
     "pip_upgrade": (_pip_upgrade, 300, True),
     # Read-only: today's SATY map, the live ribbon and an ATM SPXW quote,
     # so the levels can be checked against TradingView. Sends no email.
+    # Replay a session through the SATY engine on Schwab's own bars and
+    # email it (option prices estimated). `saty_replay 3 2026-12-10`.
+    "saty_replay": (lambda a: [_saty_replay_cmd(a)], 300, False),
     # `saty_check 3` checks the 3-min bot's bars.
     "saty_check": (lambda a: [[str(REPO / ".venv" / "bin" / "python"),
                                str(REPO / "saty_bot.py"), "--check", "--bar",
@@ -1708,6 +1726,7 @@ VERB_DOCS = [
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
     ("saty_status", "blank, 10 or 3", "saty_status", "SPX 0DTE paper bots (10-min and 3-min; add 10 or 3 for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
+    ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
     ("saty_check", "blank or 3", "saty_check  3", "Read-only: today's Saty ATR levels, the live ribbon (10-min, or 3-min with 3) and an at-the-money SPXW quote. Compare with TradingView. Sends no email."),
     ("saty_paper", "CALL, PUT or blank; then 10 or 3", "saty_paper  PUT 3", "Force ONE manual paper trade now (1 contract, nearest $5 SPXW strike at the mid) in both bots, or only the 10 / 3-min one. Blank side = follow that bot's ribbon. Managed by the same exits (-50%, 61.8%, +1 ATR, 3:55 flat); the 4 PM email shows what was invested and the P&L. Paper only - no order is sent."),
     ("saty_restart", "blank, 10 or 3", "saty_restart", "Both bots, or only 10 / 3. Stop the running paper bot and start it again on the latest pulled code. Keeps today's steps and any open paper trade; unsent step emails go out."),
