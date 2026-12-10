@@ -8,6 +8,16 @@ run from before the open to after the close on Pi 1, emailing every step.
     .venv/bin/python saty_bot.py            # the session (started by the ops poller)
     .venv/bin/python saty_bot.py --check    # print today's map, ribbon and an ATM quote; no email
     .venv/bin/python saty_bot.py --preview  # run the session but print emails instead of sending
+    .venv/bin/python saty_bot.py --bar 3    # the same bot on 3-minute bars
+
+TWO BOTS, ONE CODE (2026-12-10). The user runs a 10-min and a 3-min bot side
+by side. `--bar` is the only difference; each run is its own process with its
+own state folder, lock, done-marker and email thread:
+    10-min  ~/.local/state/myTrading/saty/      "[from SATY TRADING - 10 MIN] - Thu Dec 10"
+     3-min  ~/.local/state/myTrading/saty-3m/   "[from SATY TRADING - 3 MIN] - Thu Dec 10"
+Schwab's price history has no 3-minute bars (minute frequency is 1, 5, 10, 15
+or 30 only), so the 3-min bot fetches 1-minute bars and rolls them up
+(`rollup`), aligned to the 9:30 open like the chart.
 
 PAPER ONLY. It reads Schwab market data ($SPX, $VIX, SPY bars, the SPXW
 chain) and never calls an order endpoint. Schwab has no paper API, so a
@@ -18,7 +28,7 @@ WHERE THINGS GO (all under ~/.local/state/myTrading/saty/)
                             restart mid-trade resumes, it does not re-enter
     done-YYYY-MM-DD         written after the close so the poller won't relaunch
     trades.csv              one row per paper trade, appended, never rewritten
-    bars-YYYY-MM-DD.csv     one row per 10-min bar: OHLC, 8/13/21/48 EMA, fan,
+    bars-YYYY-MM-DD.csv     one row per bar (10- or 3-min): OHLC, 8/13/21/48 EMA, fan,
                             ATR used, and what the bot decided (or why it
                             waited); attached to the end-of-day email
     bot.log                 everything printed
@@ -30,7 +40,7 @@ done-marker exists or the bot is disabled. So no crontab edit and no Pi 1
 login: `git_pull` is enough. A crash is retried by the next poll.
 
 THE TIMING
-    * the 10-minute bars are refetched ~20 s after each 10-minute boundary
+    * the bars are refetched ~20 s after each bar boundary (10 or 3 min)
       and only CLOSED bars are fed to the engine
     * every 30 s: an SPX quote (and the option quote while a trade is open)
       drives the -50% stop, the 61.8% trim, the +1 ATR exit and 3:55 flat
@@ -57,10 +67,64 @@ from saty_engine import Engine, FAN_MIN_ATR                # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 PT = ZoneInfo("America/Los_Angeles")
-STATE_DIR = Path(os.getenv("MYTRADING_STATE_DIR",
-                           Path.home() / ".local" / "state" / "myTrading")) / "saty"
+STATE_BASE = Path(os.getenv("MYTRADING_STATE_DIR",
+                            Path.home() / ".local" / "state" / "myTrading"))
+BARS = (10, 3)                 # the bots that run; 10 is the original
+SCHWAB_MINUTES = (1, 5, 10, 15, 30)
 TICK_S = 30
+
+
+def state_dir_for(bar_min: int) -> Path:
+    """10-min keeps the original folder so its history (trades.csv) carries on."""
+    return STATE_BASE / ("saty" if bar_min == 10 else f"saty-{bar_min}m")
+
+
 BAR_MIN = 10
+STATE_DIR = state_dir_for(BAR_MIN)
+
+
+def configure(bar_min: int):
+    """Point this module at one bot. Called once, before anything else."""
+    global BAR_MIN, STATE_DIR
+    if bar_min not in BARS:
+        raise ValueError(f"bar must be one of {BARS}, not {bar_min}")
+    BAR_MIN, STATE_DIR = bar_min, state_dir_for(bar_min)
+
+
+def bar_label() -> str:
+    return f"{BAR_MIN}-min"
+
+
+def rollup(bars: list[dict], minutes: int, now: datetime | None = None) -> list[dict]:
+    """1-minute bars -> `minutes`-minute bars, aligned to clock multiples
+    (9:30, 9:33, ... for 3; the open is a multiple of 3, 5 and 10).
+
+    A bucket whose last minute has not arrived yet is dropped when it is the
+    newest one, so a half-built bar is never fed to the engine as closed; the
+    runner refetches on its next tick."""
+    out: list[dict] = []
+    for b in bars:
+        t = b["t"]
+        start = t.replace(minute=(t.minute // minutes) * minutes, second=0, microsecond=0)
+        if out and out[-1]["t"] == start:
+            o = out[-1]
+            o["high"] = max(o["high"], b["high"])
+            o["low"] = min(o["low"], b["low"])
+            o["close"] = b["close"]
+            o["volume"] += b["volume"]
+            o["_last"] = t
+        else:
+            out.append({"t": start, "open": b["open"], "high": b["high"],
+                        "low": b["low"], "close": b["close"],
+                        "volume": b["volume"], "_last": t})
+    if out:
+        last = out[-1]
+        complete = last["_last"] >= last["t"] + timedelta(minutes=minutes - 1)
+        if not complete and (now is None or now < last["t"] + timedelta(minutes=minutes + 2)):
+            out.pop()
+    for o in out:
+        o.pop("_last", None)
+    return out
 BAR_SETTLE_S = 20
 OPEN, CLOSE = dtime(9, 30), dtime(16, 0)
 NO_SESSION_BY = dtime(10, 30)  # bars come back, none for today by then -> holiday
@@ -100,10 +164,11 @@ class Market:
         # (2026-12-07: the bot saw no bars and called it a holiday). Same
         # finding and same epoch-ms form as order_engine.py's daily fetch.
         end = int(time.time() * 1000)
+        fetch = minutes if (not minutes or minutes in SCHWAB_MINUTES) else 1
         try:
             if minutes:
                 r = self.raw.price_history(symbol, periodType="day", period=days,
-                                           frequencyType="minute", frequency=minutes,
+                                           frequencyType="minute", frequency=fetch,
                                            endDate=end, needExtendedHoursData=False)
             else:
                 r = self.raw.price_history(symbol, periodType="year", period=1,
@@ -116,6 +181,8 @@ class Market:
                             "open": float(c["open"]), "high": float(c["high"]),
                             "low": float(c["low"]), "close": float(c["close"]),
                             "volume": float(c.get("volume") or 0)})
+            if minutes and fetch != minutes:
+                out = rollup(out, minutes, now_et())
             return out
         except Exception as e:                           # noqa: BLE001
             log(f"price_history {symbol} failed: {type(e).__name__}: {e}")
@@ -206,11 +273,17 @@ def _hm(iso: str) -> str:
     return f"{t.astimezone(ET):%H:%M} ET / {t.astimezone(PT):%H:%M} PT"
 
 
+def subject_for(day: str) -> str:
+    """User, 2026-12-10: "[from SATY TRADING - 10 MIN] - Thu Dec 10", and the
+    same with 3 MIN for the second bot. Each bot's day is one Gmail thread."""
+    return f"[from SATY TRADING - {BAR_MIN} MIN] - {datetime.fromisoformat(day):%a %b %d}"
+
+
 def render(state: dict) -> tuple[str, str]:
     steps = state["steps"]
     day = state["date"]
     latest = steps[-1]
-    subject = f"- {datetime.fromisoformat(day):%a %b %d}"   # send() adds "[from SATY TRADING]"
+    subject = subject_for(day)
     head = (f"LATEST: Step {latest['n']} ({latest.get('title') or STEP_TITLES.get(latest['n'], '')}) "
             f"at {_hm(latest['at'])}\n{latest['text']}\n")
     L = state["levels"]
@@ -242,7 +315,7 @@ STEP_RULES = {
     2: "Expected move = SPX × VIX ÷ 16. Half size if VIX ≥ 28 (normal again below 24)",
     3: "FOMC / CPI / PPI / jobs / PCE / GDP today → half size, no entries near it",
     4: "From 9:45 ET, watch both triggers",
-    5: "A 10-min bar CLOSES above the CALL trigger or below the PUT trigger",
+    5: "A {bar} bar CLOSES above the CALL trigger or below the PUT trigger",
     6: "CALL: close ≥ 8 ≥ 21 ≥ 48 EMA. PUT: close ≤ 8 ≤ 21 ≤ 48 EMA (Pro ribbon)",
     7: "Stacked for 3 bars AND 8-to-48 EMA gap ≥ 3% of ATR",
     8: "Day's range used < 70% of ATR",
@@ -253,9 +326,9 @@ STEP_RULES = {
     13: "Nearest $5 SPXW strike, expiring today",
     14: "1 contract",
     15: "Paper buy at the mid",
-    16: "Stop: option -50%, or a 10-min close back through prev close",
+    16: "Stop: option -50%, or a {bar} close back through prev close",
     17: "SPX reaches 61.8% → stop moves up to entry",
-    18: "Exit at ±1 ATR, or a 10-min close through the 21 EMA after the trim",
+    18: "Exit at ±1 ATR, or a {bar} close through the 21 EMA after the trim",
     19: "60 min in, not trimmed, not in profit → exit",
     20: "No new entries after 3:00 PM. Anything open is sold at 3:55 ET",
     21: "Each trade's P&L and the running paper total",
@@ -368,6 +441,7 @@ def render_html(state: dict) -> str:
     for s in steps:
         title = s.get("title") or STEP_TITLES.get(s["n"], "")
         rule = TITLE_RULES.get(s.get("title") or "", STEP_RULES.get(s["n"], ""))
+        rule = rule.replace("{bar}", bar_label())
         lab, col, now = _verdict(s)
         out.append(
             f'<tr><td style="{td}"><b>{s["n"]}</b></td>'
@@ -391,7 +465,7 @@ BAR_COLS = ["time_et", "open", "high", "low", "close",
 
 
 def bars_path(day: date) -> Path:
-    """One row per 10-min bar, so the day can be replayed next to the chart
+    """One row per bar, so the day can be replayed next to the chart
     afterwards (2026-12-07: the emails only cover bars where a step fired).
     Attached to the end-of-day email."""
     return STATE_DIR / f"bars-{day.isoformat()}.csv"
@@ -453,8 +527,11 @@ def load(day: date):
     p = state_path(day)
     if p.exists():
         d = json.loads(p.read_text())
-        return Engine(d["engine"]), d["meta"]
-    return Engine(), {"emailed": 0, "thread": None, "last_bar": None}
+        eng, meta = Engine(d["engine"]), d["meta"]
+    else:
+        eng, meta = Engine(), {"emailed": 0, "thread": None, "last_bar": None}
+    eng.s["bar_min"] = BAR_MIN
+    return eng, meta
 
 
 def paper_history() -> dict:
@@ -515,7 +592,7 @@ def flush_mail(eng: Engine, meta: dict, preview: bool):
     if eng.s["closed"] and bp and bp.exists():
         attach = [bp]
         n_bars = max(0, len(bp.read_text().splitlines()) - 1)
-        note = (f"Attached: {bp.name} - every 10-min bar today ({n_bars}), with the "
+        note = (f"Attached: {bp.name} - every {bar_label()} bar today ({n_bars}), with the "
                 f"ribbon, ATR used and what the bot decided on each one.")
         body += "\n\n" + note
         if html:
@@ -619,7 +696,7 @@ def run(preview: bool = False) -> int:
                                        .total_seconds())))
             continue
 
-        # Closed 10-minute bars we haven't fed yet.
+        # Closed bars (BAR_MIN long) we haven't fed yet.
         boundary = now.replace(second=0, microsecond=0,
                                minute=(now.minute // BAR_MIN) * BAR_MIN)
         settled = (now - boundary).total_seconds() >= BAR_SETTLE_S
@@ -725,7 +802,7 @@ def check() -> int:
     if vix:
         print(f"expected move +/-{sl.expected_move(lv['prev_close'], vix):.1f}")
     bars = mkt.candles("$SPX", minutes=BAR_MIN, days=10)
-    print(f"10-min SPX bars: {len(bars)} (last {bars[-1]['t'] if bars else '-'})")
+    print(f"{bar_label()} SPX bars: {len(bars)} (last {bars[-1]['t'] if bars else '-'})")
     rib = sl.ribbon([b["close"] for b in bars]) if bars else None
     if rib:
         print("ribbon: " + ", ".join(f"{k}={v:.2f}" if isinstance(v, float) else f"{k}={v}"
@@ -745,7 +822,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--preview", action="store_true")
+    ap.add_argument("--bar", type=int, default=10, choices=BARS,
+                    help="bar length in minutes: 10 (default) or 3")
     a = ap.parse_args()
+    configure(a.bar)
     if a.check:
         return check()
     try:

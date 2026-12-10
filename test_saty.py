@@ -303,7 +303,7 @@ def test_email_body_carries_every_step():
     e = fresh()
     e.on_tick(at(9, 45, 5), 7310.0)
     subj, body = saty_bot.render(e.s)
-    assert "Mon Dec 07" in subj
+    assert subj == "[from SATY TRADING - 10 MIN] - Mon Dec 07"
     assert body.startswith("LATEST: Step 4")
     for n in (1, 2, 3, 4):
         assert f"Step  {n}" in body
@@ -550,6 +550,52 @@ def test_modes_roll_daily_bars_up_and_drop_the_running_period():
     assert lv["atr"] > sl.atr_levels(daily, mode="multiday", asof=asof)["atr"]
     # Day mode is untouched: same answer with or without the new arguments
     assert sl.atr_levels(daily[:-1]) == {**sl.atr_levels(daily[:-1], mode="day")}
+
+
+def test_three_minute_bot_rolls_one_minute_bars_and_keeps_its_own_folder():
+    import saty_bot
+    from datetime import datetime as D
+    t0 = D(2026, 12, 10, 9, 30, tzinfo=ET)
+    ones = [{"t": t0 + timedelta(minutes=i), "open": 100 + i, "high": 101 + i,
+             "low": 99 + i, "close": 100.5 + i, "volume": 10} for i in range(8)]
+    # 9:30-9:32, 9:33-9:35 complete; 9:36-9:37 still building -> dropped
+    got = saty_bot.rollup(ones, 3, now=t0 + timedelta(minutes=8, seconds=20))
+    assert [b["t"].minute for b in got] == [30, 33]
+    assert got[0] == {"t": t0, "open": 100, "high": 103, "low": 99,
+                      "close": 102.5, "volume": 30}
+    # long after, a short last bucket (data gap) is kept rather than lost
+    assert len(saty_bot.rollup(ones, 3, now=t0 + timedelta(hours=1))) == 3
+    old = (saty_bot.BAR_MIN, saty_bot.STATE_DIR)
+    try:
+        saty_bot.configure(3)
+        assert saty_bot.STATE_DIR.name == "saty-3m"
+        e = fresh()
+        e.s["bar_min"] = 3
+        e.on_tick(at(9, 45, 5), 7310.0)
+        subj, _ = saty_bot.render(e.s)
+        assert subj == "[from SATY TRADING - 3 MIN] - Mon Dec 07"
+        e.step(5, at(9, 51), f"PUT TRIGGER: {e.bar} bar closed 7290")
+        h = saty_bot.render_html(e.s)
+        assert "A 3-min bar CLOSES" in h and "3-min bar closed" in h and "10-min" not in h
+        saty_bot.configure(10)
+        assert saty_bot.STATE_DIR.name == "saty", "10-min keeps its history folder"
+    finally:
+        saty_bot.BAR_MIN, saty_bot.STATE_DIR = old
+
+
+def test_ops_pick_one_or_both_bots():
+    import remote_ops as ro
+    assert ro._saty_args("") == ([10, 3], [])
+    assert ro._saty_args("PUT 3") == ([3], ["PUT"])
+    assert ro._saty_args("10") == ([10], [])
+    assert ro._saty_dir(3).name == "saty-3m" and ro._saty_dir(10) == ro.SATY_DIR
+    assert ro._saty_lock(3) != ro._saty_lock(10)
+    import re
+    p10, p3 = ro._saty_pattern(10), ro._saty_pattern(3)
+    bot = str(ro.REPO / "saty_bot.py")
+    assert re.search(p10, f"py {bot}") and re.search(p10, f"py {bot} --bar 10")
+    assert not re.search(p10, f"py {bot} --bar 3") and re.search(p3, f"py {bot} --bar 3")
+
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

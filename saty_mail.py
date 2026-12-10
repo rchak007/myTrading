@@ -138,7 +138,8 @@ def send(subject: str, body: str, *, html: str | None = None,
     if not address or not password:
         log("saty mail: missing Gmail credentials")
         return False
-    if not subject.startswith(SUBJECT_PREFIX):
+    # "[from SATY TRADING - 10 MIN] ..." already carries the prefix.
+    if not subject.startswith(SUBJECT_PREFIX[:-1]):
         subject = f"{SUBJECT_PREFIX} {subject}"
     try:
         server = smtplib.SMTP("smtp.gmail.com", 587, timeout=20)

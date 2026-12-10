@@ -99,6 +99,12 @@ class Engine:
         }
 
     # ── helpers ──────────────────────────────────────────────────────────
+    @property
+    def bar(self) -> str:
+        """'10-min' or '3-min': the runner stores its bar length in the state
+        (2026-12-10: a 10-min and a 3-min bot run side by side)."""
+        return f"{self.s.get('bar_min', 10)}-min"
+
     def step(self, n: int, now: datetime, text: str, title: str | None = None):
         rec = {"n": n, "at": _t(now), "text": text}
         if title:
@@ -231,7 +237,7 @@ class Engine:
         if phase_before in ("NO_MORE", "CLOSED"):
             return "done for the day: no new entries"
         if rib is None:
-            return "not enough 10-min bars for the ribbon yet"
+            return f"not enough {self.bar} bars for the ribbon yet"
         c, lo, hi = float(bar["close"]), float(bar["low"]), float(bar["high"])
         close_t = bar["t_close"].time() if isinstance(bar["t_close"], datetime) \
             else bar["t_close"]
@@ -279,7 +285,7 @@ class Engine:
         trend = "UP" if rib["bull"] else "DOWN" if rib["bear"] else "MIXED (chop)"
         if s["phase"] == "WAIT":
             self.step(4, now,
-                      f"Watching. 10-min close {_f(c)}. CALL trigger {_f(ct)} "
+                      f"Watching. {self.bar} close {_f(c)}. CALL trigger {_f(ct)} "
                       f"({_f(ct - c, 1)} away), PUT trigger {_f(pt)} "
                       f"({_f(c - pt, 1)} away). Ribbon {trend}; 8/21/48 EMA "
                       f"{_f(rib['ema8'])}/{_f(rib['ema21'])}/{_f(rib['ema48'])}. "
@@ -288,7 +294,7 @@ class Engine:
             side = s["side"]
             gap = (c - rib["ema8"]) * SIDE_SIGN[side]
             self.step(11, now,
-                      f"Armed {side}, waiting for the pullback. 10-min close {_f(c)}, "
+                      f"Armed {side}, waiting for the pullback. {self.bar} close {_f(c)}, "
                       f"8 EMA {_f(rib['ema8'])} ({_f(gap, 1)} pts away; tolerance "
                       f"{_f(PULLBACK_TOL_ATR * s['atr'], 1)}). Cancels if it closes "
                       f"back past {_f(self.lv('trigger', side))} or runs to 61.8% "
@@ -372,7 +378,7 @@ class Engine:
         key = f"{side}:{','.join(str(n) for n, p, _ in checks if not p)}"
         if not ok and s["last_skip"] == key:
             return                          # same failure as last bar: don't re-email
-        self.step(5, now, f"{side} TRIGGER: 10-min bar closed {_f(c)}, {word} "
+        self.step(5, now, f"{side} TRIGGER: {self.bar} bar closed {_f(c)}, {word} "
                   f"the {side.lower()} trigger {_f(trig)}.")
         for n, p, txt in checks:
             self.step(n, now, ("PASS  " if p else "FAIL  ") + txt)
@@ -389,7 +395,7 @@ class Engine:
             s["phase"], s["side"], s["last_skip"] = "ARMED", side, None
             ema8 = rib["ema8"]
             self.step(11, now,
-                      f"SETUP OK - not in yet. Waiting for the pullback: a 10-min bar "
+                      f"SETUP OK - not in yet. Waiting for the pullback: a {self.bar} bar "
                       f"that dips to the 8 EMA ({_f(ema8)}, tolerance "
                       f"{_f(PULLBACK_TOL_ATR * s['atr'], 1)} pts) and still closes "
                       f"{word} {_f(trig)}. Don't chase.")
@@ -461,7 +467,7 @@ class Engine:
         stop_opt = round(entry * (1 - OPTION_STOP), 2)
         stop_px = s["prev_close"]
         self.step(16, now,
-                  f"STOP written: option at ${_f(stop_opt)} (-50%), OR a 10-min "
+                  f"STOP written: option at ${_f(stop_opt)} (-50%), OR a {self.bar} "
                   f"close {'below' if side == 'CALL' else 'above'} prev close "
                   f"{_f(stop_px)}. Targets: 61.8% {_f(self.lv('mid', side))}, "
                   f"+1 ATR {_f(self.lv('full', side))}.")
@@ -561,11 +567,11 @@ class Engine:
         c = float(bar["close"])
         bar_stop = tr.get("bar_stop", s["prev_close"])
         if bar_stop is not None and not self.past(c, bar_stop, side):
-            self._exit(now, quote, 16, f"STOPPED: 10-min close {_f(c)} back through "
+            self._exit(now, quote, 16, f"STOPPED: {self.bar} close {_f(c)} back through "
                        f"prev close {_f(bar_stop)}.")
             return
         if tr["trimmed"] and rib and not self.past(c, rib["ema21"], side):
-            self._exit(now, quote, 18, f"RUNNER EXIT: 10-min close {_f(c)} through "
+            self._exit(now, quote, 18, f"RUNNER EXIT: {self.bar} close {_f(c)} through "
                        f"the 21 EMA ({_f(rib['ema21'])}).")
             return
         held = now - datetime.fromisoformat(tr["entry_at"])
@@ -624,7 +630,7 @@ class Engine:
                                  f"the same day (playbook p. 19).")
         else:
             lines.append(f"      {_f(to_full, 1)} pts to +1 ATR ({_f(self.lv('full', side))}); "
-                         f"runner exits on a 10-min close through the 21 EMA "
+                         f"runner exits on a {self.bar} close through the 21 EMA "
                          f"({_f(rib['ema21']) if rib else '?'}).")
         self.step(16, now, "\n".join(lines), title="Holding")
 
