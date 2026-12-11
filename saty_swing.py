@@ -64,6 +64,17 @@ def _bars(df: pd.DataFrame) -> list[dict]:
             for i, r in df.iterrows()]
 
 
+def _r(x: float):
+    """2 decimals for prices >= 1, else 4 significant digits — a $0.004 coin
+    rounded to cents reads "0.00 – 0.00"."""
+    x = float(x)
+    return round(x, 2) if abs(x) >= 1 else float(f"{x:.4g}")
+
+
+def _f(x: float) -> str:
+    return f"{_r(x):,.2f}" if abs(x) >= 1 else f"{_r(x):g}"
+
+
 def evaluate(df: pd.DataFrame) -> dict | None:
     """One ticker's swing state from its daily bars (oldest -> newest, the
     last one being the most recent CLOSED session). None without history."""
@@ -81,21 +92,21 @@ def evaluate(df: pd.DataFrame) -> dict | None:
 
     L, atr, pc = lv["levels"], lv["atr"], lv["prev_close"]
     c, lo, hi = last["close"], last["low"], last["high"]
-    out = {"Saty_Close": round(c, 2), "Saty_PC": round(pc, 2),
-           "Saty_ATR": round(atr, 2),
-           "Saty_Trig_Up": round(L["trigger"][0], 2),
-           "Saty_Trig_Dn": round(L["trigger"][1], 2),
-           "Saty_618_Up": round(L["mid"][0], 2),
-           "Saty_618_Dn": round(L["mid"][1], 2),
-           "Saty_Full_Up": round(L["full"][0], 2),
-           "Saty_Full_Dn": round(L["full"][1], 2),
-           "Saty_EMA8": round(rib["ema8"], 2),
+    out = {"Saty_Close": _r(c), "Saty_PC": _r(pc),
+           "Saty_ATR": _r(atr),
+           "Saty_Trig_Up": _r(L["trigger"][0]),
+           "Saty_Trig_Dn": _r(L["trigger"][1]),
+           "Saty_618_Up": _r(L["mid"][0]),
+           "Saty_618_Dn": _r(L["mid"][1]),
+           "Saty_Full_Up": _r(L["full"][0]),
+           "Saty_Full_Dn": _r(L["full"][1]),
+           "Saty_EMA8": _r(rib["ema8"]),
            "Saty_Asof": str(last["t"].date()), "Saty_Side": ""}
 
     if L["trigger"][1] <= c <= L["trigger"][0]:
         out.update(Saty_State="WAIT",
                    Saty_Why=f"inside the trigger box "
-                            f"({L['trigger'][1]:.2f} – {L['trigger'][0]:.2f})")
+                            f"({_f(L['trigger'][1])} – {_f(L['trigger'][0])})")
         return out
 
     side = "CALL" if c > L["trigger"][0] else "PUT"
@@ -106,8 +117,8 @@ def evaluate(df: pd.DataFrame) -> dict | None:
 
     if (c >= L["mid"][0]) if up else (c <= L["mid"][1]):
         out.update(Saty_State="EXTENDED",
-                   Saty_Why=f"closed {c:.2f}, already past 61.8% "
-                            f"({L['mid'][0 if up else 1]:.2f}) — don't chase")
+                   Saty_Why=f"closed {_f(c)}, already past 61.8% "
+                            f"({_f(L['mid'][0 if up else 1])}) — don't chase")
         return out
 
     stacked = rib["stable_bull"] if up else rib["stable_bear"]
@@ -117,10 +128,10 @@ def evaluate(df: pd.DataFrame) -> dict | None:
         if not stacked:
             why.append(f"ribbon not stacked {'up' if up else 'down'} for 3 days")
         if not fanned:
-            why.append(f"ribbon flat ({abs(rib['spread']):.2f} < "
-                       f"{FAN_MIN_ATR * atr:.2f})")
+            why.append(f"ribbon flat ({_f(abs(rib['spread']))} < "
+                       f"{_f(FAN_MIN_ATR * atr)})")
         out.update(Saty_State="TRIGGER",
-                   Saty_Why=f"closed {word} {side.lower()} trigger {trig:.2f}, "
+                   Saty_Why=f"closed {word} {side.lower()} trigger {_f(trig)}, "
                             f"but {' and '.join(why)} — chop, no trade")
         return out
 
@@ -130,15 +141,15 @@ def evaluate(df: pd.DataFrame) -> dict | None:
     holds = (c > trig) if up else (c < trig)
     if touched and holds:
         out.update(Saty_State="READY",
-                   Saty_Why=f"closed {c:.2f} {word} trigger {trig:.2f}, ribbon "
+                   Saty_Why=f"closed {_f(c)} {word} trigger {_f(trig)}, ribbon "
                             f"stacked {'up' if up else 'down'}, today dipped to "
-                            f"the 8 EMA {ema8:.2f} and held")
+                            f"the 8 EMA {_f(ema8)} and held")
     else:
         out.update(Saty_State="SETUP",
-                   Saty_Why=f"closed {word} trigger {trig:.2f}, ribbon stacked "
+                   Saty_Why=f"closed {word} trigger {_f(trig)}, ribbon stacked "
                             f"— wait for a daily bar that dips to the 8 EMA "
-                            f"{ema8:.2f} (±{tol:.2f}) and still closes {word} "
-                            f"{trig:.2f}. Don't chase")
+                            f"{_f(ema8)} (±{_f(tol)}) and still closes {word} "
+                            f"{_f(trig)}. Don't chase")
     return out
 
 
@@ -261,8 +272,64 @@ def fetch_daily_many(tickers, log=print, client=None, now=None) -> dict[str, pd.
     return out
 
 
-def compute_table(tickers, log=print, client=None) -> pd.DataFrame:
-    data = fetch_daily_many(tickers, log=log, client=client)
+# ── crypto: Yahoo, as the CRYPTO tab already is ─────────────────────────
+# Chakravarti, 2026-12-11, on SATY-Crypto: *"these ok to get prices from
+# whereever they are getting now"* — Schwab carries no crypto. Crypto trades
+# 24/7, so a "daily close" is Yahoo's 00:00 UTC (4-5 PM PT) bar boundary;
+# today's UTC bar is still live and is dropped. One download per UTC day,
+# cached, because the Dashboard cycle runs many times a day.
+def fetch_crypto_daily(tickers, log=print, now=None) -> dict[str, pd.DataFrame]:
+    import json
+    from datetime import datetime, timezone
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(timezone.utc).date()
+    tks = sorted({str(t).upper() for t in tickers if t})
+    if not tks:
+        return {}
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    f = CACHE_DIR / f"crypto-{today}.json"
+    data = {}
+    try:
+        data = json.loads(f.read_text()) if f.exists() else {}
+    except Exception:                                    # noqa: BLE001
+        data = {}
+    need = [t for t in tks if t not in data]
+    if need:
+        import yfinance as yf
+        raw = yf.download(need, period="3y", interval="1d", auto_adjust=False,
+                          group_by="ticker", progress=False, threads=True)
+        for t in need:
+            try:
+                df = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
+                df = df[["High", "Low", "Close"]].dropna()
+                data[t] = [[str(i.date()), float(r["High"]), float(r["Low"]),
+                            float(r["Close"])] for i, r in df.iterrows()]
+            except Exception:                            # noqa: BLE001
+                data[t] = []
+        for old in CACHE_DIR.glob("crypto-*.json"):
+            if old != f:
+                old.unlink(missing_ok=True)
+        try:
+            f.write_text(json.dumps(data))
+        except Exception:                                # noqa: BLE001
+            pass
+    out, missing = {}, []
+    for t in tks:
+        rows = [r for r in data.get(t) or [] if r[0] < str(today)]
+        if not rows:
+            missing.append(t)
+            continue
+        out[t] = pd.DataFrame([r[1:] for r in rows], columns=["High", "Low", "Close"],
+                              index=pd.to_datetime([r[0] for r in rows]))
+    if missing:
+        log(f"  SATY crypto: no Yahoo bars for {', '.join(missing[:12])}"
+            + (" …" if len(missing) > 12 else ""))
+    log(f"  SATY crypto: daily bars from Yahoo for {len(out)} ticker(s)"
+        f" ({len(need)} downloaded)")
+    return out
+
+
+def table_from(data: dict, log=print) -> pd.DataFrame:
     rows = []
     for t, df in data.items():
         try:
@@ -273,6 +340,14 @@ def compute_table(tickers, log=print, client=None) -> pd.DataFrame:
         if r:
             rows.append({"Ticker": t, **r})
     return pd.DataFrame(rows, columns=["Ticker"] + COLS)
+
+
+def compute_crypto_table(tickers, log=print) -> pd.DataFrame:
+    return table_from(fetch_crypto_daily(tickers, log=log), log=log)
+
+
+def compute_table(tickers, log=print, client=None) -> pd.DataFrame:
+    return table_from(fetch_daily_many(tickers, log=log, client=client), log=log)
 
 
 def attach_saty_columns(df: pd.DataFrame, tickers, log_fn=print, client=None):
@@ -321,7 +396,7 @@ EMOJI = {"READY": "🟢", "SETUP": "🟡", "EXTENDED": "🟠", "TRIGGER": "⚪",
 
 
 def dashboard_lines(row, option: dict | None = None,
-                    option_note: str = "") -> list[str]:
+                    option_note: str = "", crypto: bool = False) -> list[str]:
     """Text lines for the Dashboard's SATY section. `row` is a signals row
     (dict-like) carrying the Saty_* columns."""
     g = (lambda k: row.get(k) if hasattr(row, "get") else None)
@@ -341,6 +416,13 @@ def dashboard_lines(row, option: dict | None = None,
         f"{g('Saty_Full_Up')} / {g('Saty_Full_Dn')}")
     if state == "READY":
         up = side == "CALL"
+        if crypto:                    # no listed options: buy / sell the coin
+            lines.append(
+                f"{'Buy' if up else 'Sell / stay out'}  ·  Stop: a daily close "
+                f"{'below' if up else 'above'} {g('Saty_PC')}  ·  Targets: 61.8% "
+                f"{g('Saty_618_Up' if up else 'Saty_618_Dn')}, then ±1 ATR "
+                f"{g('Saty_Full_Up' if up else 'Saty_Full_Dn')}")
+            return lines
         lines.append("Option: " + (option_line(option) if option
                                     else (option_note or "no liquid contract "
                                           "at ~0.50Δ, 21-60 days")))

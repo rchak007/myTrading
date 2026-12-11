@@ -2679,11 +2679,12 @@ def _paint_due(ws, marks, last_col, log=print) -> None:
 SATY_TAB = os.getenv("GSHEET_SATY_TAB", "SATY-Trades")
 SATY_COL0 = "G"              # first column this code may write
 SATY_LAST = "Z"              # ...and the last; A-F are his, never touched
+SATY_CRYPTO_TAB = os.getenv("GSHEET_SATY_CRYPTO_TAB", "SATY-Crypto")
 SATY_ORDER = {"READY": 0, "SETUP": 1, "EXTENDED": 2, "TRIGGER": 3, "WAIT": 4}
 
 
 def build_saty_trades(tickers, signals_df, positions=None, opts=None,
-                      updated="") -> list[list]:
+                      updated="", crypto=False) -> list[list]:
     """Rows for SATY-Trades, starting at column G: [TICKER, line] pairs.
 
     Chakravarti, 2026-12-11: *"I need the SATY SWING daily chart we are doing
@@ -2697,7 +2698,8 @@ def build_saty_trades(tickers, signals_df, positions=None, opts=None,
     """
     import saty_swing
     opts = opts or {}
-    rows = [["TICKER", "SATY · Swing mode on the daily chart (Schwab bars)"
+    rows = [["TICKER", "SATY · Swing mode on the daily chart ("
+             + ("Yahoo bars, daily close = 00:00 UTC" if crypto else "Schwab bars") + ")"
              + (f"  ·  updated {updated}" if updated else "")]]
     if signals_df is None or "Saty_State" not in getattr(signals_df, "columns", []):
         rows.append(["", "— no SATY read this cycle —"])
@@ -2732,7 +2734,7 @@ def build_saty_trades(tickers, signals_df, positions=None, opts=None,
             rows.append(["", ""])
             divided = True
         lines = saty_swing.dashboard_lines(
-            row, opts.get(t),
+            row, opts.get(t), crypto=crypto,
             option_note="" if t in opts else "option not looked up this cycle")
         hint = saty_swing.holding_hint(row, float(held.get(t, 0) or 0))
         if hint:
@@ -2740,19 +2742,26 @@ def build_saty_trades(tickers, signals_df, positions=None, opts=None,
         rows.append([t, lines[0]])
         rows.extend(["", ln] for ln in lines[1:])
         rows.append(["", ""])
+    have = {t for _, t, _ in recs}
+    short = sorted(want - have)
+    if short:
+        rows.append(["— NO READ —", "not enough daily history for Swing mode "
+                     "(needs ~15 months) or no bars: " + ", ".join(short)])
     return rows
 
 
 def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
-                      updated="") -> int:
-    """Write build_saty_trades() into G:Z of SATY-Trades. Columns A-F are
-    never read, cleared or written. Returns tickers written."""
+                      updated="", tab=None, crypto=False) -> int:
+    """Write build_saty_trades() into G:Z of SATY-Trades (or SATY-Crypto).
+    Columns A-F are never read, cleared or written. Returns tickers written."""
+    tab = tab or SATY_TAB
     try:
-        ws = book.worksheet(SATY_TAB)
+        ws = book.worksheet(tab)
     except Exception:                                    # noqa: BLE001
-        log(f"SATY-Trades: no '{SATY_TAB}' tab — skipping")
+        log(f"{tab}: no '{tab}' tab — skipping")
         return 0
-    rows = build_saty_trades(tickers, signals_df, positions, _SATY_OPTS, updated)
+    rows = build_saty_trades(tickers, signals_df, positions,
+                             {} if crypto else _SATY_OPTS, updated, crypto=crypto)
     need = len(rows) + 20
     if int(getattr(ws, "row_count", 0) or 0) < need:
         ws.resize(rows=need)
@@ -2760,7 +2769,7 @@ def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
     ws.update(values=rows, range_name=f"{SATY_COL0}1",
               value_input_option="RAW")
     n = sum(1 for r in rows[1:] if r[0] and not r[0].startswith("—"))
-    log(f"SATY-Trades: {n} ticker(s) written to {SATY_COL0}:H")
+    log(f"{tab}: {n} ticker(s) written to {SATY_COL0}:H")
     return n
 
 
@@ -3073,6 +3082,20 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
                           updated=upd)
     except Exception as e:                               # noqa: BLE001
         log(f"⚠️  SATY-Trades skipped ({type(e).__name__}: {e})")
+
+    # SATY-Crypto: the same read, same layout (G onwards), for every crypto
+    # name in app.py — CRYPTO_DASHBOARD plus the bots' CRYPTO_TICKERS.
+    # Chakravarti, 2026-12-11. Prices from Yahoo, as the CRYPTO tab.
+    try:
+        import saty_swing
+        from zoneinfo import ZoneInfo
+        coins = sorted(set(crypto_tickers()) | set(_app_list("CRYPTO_TICKERS")))
+        ctab = saty_swing.compute_crypto_table(coins, log=log)
+        upd = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%a %b %d %I:%M %p PT")
+        write_saty_trades(book, coins, ctab, None, log=log, updated=upd,
+                          tab=SATY_CRYPTO_TAB, crypto=True)
+    except Exception as e:                               # noqa: BLE001
+        log(f"⚠️  SATY-Crypto skipped ({type(e).__name__}: {e})")
 
     # DUE, wrapped independently for the same reason as the two above.
     try:
