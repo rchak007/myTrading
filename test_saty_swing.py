@@ -148,6 +148,27 @@ def test_saty_trades_never_touches_columns_a_to_f():
     assert all(r.startswith("G") for r in ws.cleared)
 
 
+def test_over_70pct_of_month_atr_used_is_late_not_ready():
+    # A steady fall all month: past the put trigger, ribbon stacked down, and
+    # the month's range is most of the monthly ATR -> LATE, never READY/SETUP.
+    import saty_levels as sl
+    d = pd.bdate_range("2025-01-01", "2026-12-10")
+    closes, px = [], 100.0
+    for day in d:
+        if day.year == 2026 and day.month == 12:
+            px -= 1.2
+        closes.append(px)
+    df = pd.DataFrame({"High": [c + 0.3 for c in closes],
+                       "Low": [c - 0.3 for c in closes],
+                       "Close": closes}, index=d)
+    r = ss.evaluate(df)
+    lv = sl.atr_levels(ss._bars(df), mode="swing", asof=d[-1].date())
+    assert r["Saty_Used"] > 70, r
+    if r["Saty_Side"] == "PUT" and r["Saty_State"] not in ("EXTENDED", "TRIGGER"):
+        assert r["Saty_State"] == "LATE", r
+    assert r["Saty_State"] not in ("READY", "SETUP"), (r, lv["atr"])
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

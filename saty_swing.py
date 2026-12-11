@@ -32,6 +32,9 @@ held: a PUT READY on a stock you own is a chart warning, not a sell order.
 States, most actionable first:
     READY     trigger + ribbon + fan + pulled back to the 8 EMA and held
     SETUP     trigger + ribbon + fan, waiting for the pullback (don't chase)
+    LATE      would be READY / SETUP, but over 70% of the month's ATR is
+              already used (the 0DTE bot's step 8, same limit). Added
+              2026-12-11 so the sheet agrees with the chart's SATY Check box
     EXTENDED  already past 61.8% — the easy part of the move is gone
     TRIGGER   past the trigger but the ribbon disagrees or is flat (chop)
     WAIT      inside the trigger box
@@ -47,6 +50,7 @@ import saty_levels as sl
 
 MODE = "swing"
 FAN_MIN_ATR = 0.03           # as saty_engine
+ATR_USED_MAX = 0.70          # as saty_engine: no new entry past 70% of ATR used
 PULLBACK_TOL_ATR = 0.10      # as saty_engine
 OPTION_STOP = 0.50           # as saty_engine: -50% on the option
 TARGET_DELTA = 0.50          # ATM, as the 0DTE bot's nearest strike
@@ -55,7 +59,7 @@ DTE_WIDE = (21, 60)          # if nothing liquid in 30-45
 
 COLS = ["Saty_State", "Saty_Side", "Saty_Close", "Saty_PC", "Saty_ATR",
         "Saty_Trig_Up", "Saty_Trig_Dn", "Saty_618_Up", "Saty_618_Dn",
-        "Saty_Full_Up", "Saty_Full_Dn", "Saty_EMA8", "Saty_Why", "Saty_Asof"]
+        "Saty_Full_Up", "Saty_Full_Dn", "Saty_EMA8", "Saty_Used", "Saty_Why", "Saty_Asof"]
 
 
 def _bars(df: pd.DataFrame) -> list[dict]:
@@ -103,6 +107,14 @@ def evaluate(df: pd.DataFrame) -> dict | None:
            "Saty_EMA8": _r(rib["ema8"]),
            "Saty_Asof": str(last["t"].date()), "Saty_Side": ""}
 
+    # ATR used = this month's high-low so far / the monthly ATR — what Saty's
+    # table calls "Swing Range ... is N% of ATR". Completed days only.
+    ym = (last["t"].year, last["t"].month)
+    month = [b for b in bars if (b["t"].year, b["t"].month) == ym]
+    used = (max(b["high"] for b in month) - min(b["low"] for b in month)) / atr \
+        if atr else 0.0
+    out["Saty_Used"] = round(used * 100)
+
     if L["trigger"][1] <= c <= L["trigger"][0]:
         out.update(Saty_State="WAIT",
                    Saty_Why=f"inside the trigger box "
@@ -133,6 +145,14 @@ def evaluate(df: pd.DataFrame) -> dict | None:
         out.update(Saty_State="TRIGGER",
                    Saty_Why=f"closed {word} {side.lower()} trigger {_f(trig)}, "
                             f"but {' and '.join(why)} — chop, no trade")
+        return out
+
+    if used > ATR_USED_MAX:
+        out.update(Saty_State="LATE",
+                   Saty_Why=f"closed {word} trigger {_f(trig)}, ribbon stacked "
+                            f"{'up' if up else 'down'} — but {used:.0%} of the "
+                            f"month's ATR is already used (limit "
+                            f"{ATR_USED_MAX:.0%}). Late: skip a new entry")
         return out
 
     tol = PULLBACK_TOL_ATR * atr
@@ -391,8 +411,16 @@ def option_line(c: dict) -> str:
             f"option stop ${stop:.2f} (-50%)")
 
 
-EMOJI = {"READY": "🟢", "SETUP": "🟡", "EXTENDED": "🟠", "TRIGGER": "⚪",
+EMOJI = {"READY": "🟢", "SETUP": "🟡", "LATE": "🟠", "EXTENDED": "🟠", "TRIGGER": "⚪",
          "WAIT": "⚪"}
+
+
+def _used(v):
+    try:
+        f = float(v)
+        return None if f != f else int(f)
+    except (TypeError, ValueError):
+        return None
 
 
 def dashboard_lines(row, option: dict | None = None,
@@ -413,7 +441,8 @@ def dashboard_lines(row, option: dict | None = None,
         f"Levels: anchor {g('Saty_PC')} (last month's close) · ATR {g('Saty_ATR')}"
         f"  ·  trigger {g('Saty_Trig_Up')} / {g('Saty_Trig_Dn')}  ·  61.8% "
         f"{g('Saty_618_Up')} / {g('Saty_618_Dn')}  ·  ±1 ATR "
-        f"{g('Saty_Full_Up')} / {g('Saty_Full_Dn')}")
+        f"{g('Saty_Full_Up')} / {g('Saty_Full_Dn')}"
+        + (f"  ·  ATR used {_used(g('Saty_Used'))}%" if _used(g('Saty_Used')) is not None else ""))
     if state == "READY":
         up = side == "CALL"
         if crypto:                    # no listed options: buy / sell the coin
@@ -452,6 +481,13 @@ def holding_hint(row, held_qty: float) -> str:
         return (f"You hold {held_qty:g}: chart leans DOWN — consider a trim or a "
                 f"temporary exit of the non-core part; buy back when it turns "
                 f"CALL (above {g('Saty_Trig_Up')}). Core / fenced shares: leave.")
+    if state == "LATE":
+        return (f"You hold {held_qty:g}: chart leans "
+                f"{'DOWN' if side == 'PUT' else 'UP'} but {_used(g('Saty_Used'))}% "
+                f"of the month's ATR is used — "
+                + ("a trim now is late; the 61.8% level "
+                   f"{g('Saty_618_Dn')} is close." if side == "PUT"
+                   else "don't add here; it's a trim zone if it stalls."))
     if side == "PUT" and state == "EXTENDED":
         return (f"You hold {held_qty:g}: already past the 61.8% down level — "
                 f"the drop is mostly done; trimming here is late.")

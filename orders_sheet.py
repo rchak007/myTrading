@@ -2680,7 +2680,8 @@ SATY_TAB = os.getenv("GSHEET_SATY_TAB", "SATY-Trades")
 SATY_COL0 = "G"              # first column this code may write
 SATY_LAST = "Z"              # ...and the last; A-F are his, never touched
 SATY_CRYPTO_TAB = os.getenv("GSHEET_SATY_CRYPTO_TAB", "SATY-Crypto")
-SATY_ORDER = {"READY": 0, "SETUP": 1, "EXTENDED": 2, "TRIGGER": 3, "WAIT": 4}
+SATY_ORDER = {"READY": 0, "SETUP": 1, "LATE": 2, "EXTENDED": 3, "TRIGGER": 4,
+              "WAIT": 5}
 
 
 def build_saty_trades(tickers, signals_df, positions=None, opts=None,
@@ -2730,7 +2731,7 @@ def build_saty_trades(tickers, signals_df, positions=None, opts=None,
     divided = False
     for o, t, row in recs:
         if o > 0 and not divided:
-            rows.append(["— NOT READY —", "setup / extended / chop / waiting"])
+            rows.append(["— NOT READY —", "setup / late / extended / chop / waiting"])
             rows.append(["", ""])
             divided = True
         lines = saty_swing.dashboard_lines(
