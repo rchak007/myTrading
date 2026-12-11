@@ -194,6 +194,8 @@ class Engine:
 
         if s["phase"] == "IN_TRADE" and quote is not None and spx is not None:
             self._manage_tick(now, spx, quote)
+        elif s["phase"] == "ARMED" and quote is not None and spx is not None:
+            self._armed_tick(now, spx, quote)
 
         if t >= FLAT_AT and not s["flat_done"]:
             s["flat_done"] = True
@@ -393,12 +395,13 @@ class Engine:
             self.step(10, now, "(logged only) SPY volume unavailable this bar.")
         if ok:
             s["phase"], s["side"], s["last_skip"] = "ARMED", side, None
-            ema8 = rib["ema8"]
+            ema8 = s["armed_ema8"] = rib["ema8"]
             self.step(11, now,
-                      f"SETUP OK - not in yet. Waiting for the pullback: a {self.bar} bar "
-                      f"that dips to the 8 EMA ({_f(ema8)}, tolerance "
-                      f"{_f(PULLBACK_TOL_ATR * s['atr'], 1)} pts) and still closes "
-                      f"{word} {_f(trig)}. Don't chase.")
+                      f"SETUP OK - not in yet. Waiting for the pullback: SPX "
+                      f"{'dips' if side == 'CALL' else 'bounces'} to the 8 EMA "
+                      f"({_f(ema8)}, tolerance {_f(PULLBACK_TOL_ATR * s['atr'], 1)} pts) "
+                      f"while still {word} {_f(trig)} - entry on the touch, no bar "
+                      f"close needed. Don't chase.")
         else:
             s["last_skip"] = key
             failed = ", ".join(str(n) for n, p, _ in checks if not p)
@@ -428,7 +431,11 @@ class Engine:
             return
         tol = PULLBACK_TOL_ATR * s["atr"]
         ema8 = rib["ema8"]
+        # The touch is normally caught live by _armed_tick (every 30 s).
+        # Safety net only: a wick shorter than one tick that the ticks
+        # missed is taken here, at the bar's close.
         touched = (lo <= ema8 + tol) if side == "CALL" else (hi >= ema8 - tol)
+        s["armed_ema8"] = ema8           # the live touch uses the newest 8 EMA
         if not touched:
             return
         if now.time() < FIRST_ENTRY:
@@ -436,9 +443,34 @@ class Engine:
         self.step(11, now,
                   f"PULLBACK: bar {'low' if side == 'CALL' else 'high'} "
                   f"{_f(lo if side == 'CALL' else hi)} reached the 8 EMA "
-                  f"({_f(ema8)}) and closed {_f(c)}, still past the trigger."
+                  f"({_f(ema8)}) between price checks; taken at the bar close "
+                  f"{_f(c)}, still past the trigger."
                  )
         self._enter(now, side, c, quote)
+
+    def _armed_tick(self, now, spx, quote):
+        """Step 11 on the live price (user, 2026-12-10: "pullback is just to
+        8 EMA & not close"). ARMED and SPX comes back to the last closed
+        bar's 8 EMA (+/- 0.10 ATR) while still past the trigger and short of
+        61.8% -> enter now, without waiting for the bar to close."""
+        s = self.s
+        side, ema8 = s["side"], s.get("armed_ema8")
+        t = now.time()
+        if ema8 is None or t < FIRST_ENTRY or t >= LAST_NEW_ENTRY:
+            return
+        tol = PULLBACK_TOL_ATR * s["atr"]
+        touched = (spx <= ema8 + tol) if side == "CALL" else (spx >= ema8 - tol)
+        if not touched:
+            return
+        if not self.past(spx, self.lv("trigger", side), side):
+            return                     # back in the box: no entry; the bar close decides
+        if self.reached(spx, self.lv("mid", side), side):
+            return
+        self.step(11, now,
+                  f"PULLBACK: SPX {_f(spx)} touched the 8 EMA zone ({_f(ema8)} "
+                  f"+/- {_f(tol, 1)}) while still past the trigger "
+                  f"{_f(self.lv('trigger', side))}. Entering now - no bar close needed.")
+        self._enter(now, side, spx, quote)
 
     # ── steps 13-16 ──────────────────────────────────────────────────────
     def _enter(self, now, side, spx, quote):
@@ -447,7 +479,7 @@ class Engine:
         q = quote(side, strike) if quote else None
         if not q or q.get("mid") in (None, 0):
             self.step(13, now, f"Strike {strike} {side[0]} chosen, but NO QUOTE "
-                      f"from Schwab - staying armed, will retry next bar.")
+                      f"from Schwab - staying armed, will retry.")
             return
         nxt = self.lv("gg", side)
         self.step(13, now,

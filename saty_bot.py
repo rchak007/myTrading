@@ -321,7 +321,7 @@ STEP_RULES = {
     8: "Day's range used < 70% of ATR",
     9: "Fewer than 2 trades and 2 losses today",
     10: "SPY buyers vs sellers - logged only, never blocks",
-    11: "Wait for a bar to dip to the 8 EMA (±10% ATR) and still close past the trigger",
+    11: "Wait for SPX to come back to the 8 EMA (±10% ATR) while still past the trigger: enter on the touch, no close needed",
     12: "Skip if 6-9 fail. Cancel if back inside the box, fast cloud flips, or it runs to 61.8% first",
     13: "Nearest $5 SPXW strike, expiring today",
     14: "1 contract",
@@ -766,7 +766,7 @@ def run(preview: bool = False) -> int:
                 req, why = auto_side(sl.ribbon(closes))
             log(f"manual paper entry requested: {req} {why}")
             eng.manual_entry(now, req, spx, quote, why)
-        eng.on_tick(now, spx, quote if eng.s["phase"] == "IN_TRADE"
+        eng.on_tick(now, spx, quote if eng.s["phase"] in ("IN_TRADE", "ARMED")
                     or now.time() >= dtime(15, 55) else None)
         save(day, eng, meta)
         flush_mail(eng, meta, preview)

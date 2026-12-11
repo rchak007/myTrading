@@ -28,8 +28,9 @@ WHAT IS REAL AND WHAT IS ESTIMATED
     quotes. The 0DTE ATM SPXW is priced with Black-Scholes, IV = that
     minute's VIX, time = minutes to 4:00 PM. Expect 10-20% error on the
     premium; the entry/exit TIMES and SPX levels are exact.
-  * Ticks: the live bot checks the stop every 30 s on a quote; here every
-    1-minute close stands in for that.
+  * Ticks: the live bot checks SPX every 30 s; here each 1-minute bar is
+    walked open -> low/high -> close, so touches and stops inside the minute
+    are seen (fills at those prices are a little optimistic).
 
 Writes nothing to the live bots' folders: output goes to
 ~/.local/state/myTrading/saty-replay/<date>-<bar>m/ (state.json, bars.csv,
@@ -196,8 +197,17 @@ def replay(day: date, bar_min: int, atr: float | None, prev_close: float | None,
             except Exception as e:                       # noqa: BLE001
                 note = f"(note failed: {type(e).__name__})"
             sb.append_bar_row(day, sb.bar_row(eng, bar, rib, sp, before, note))
-        eng.on_tick(now, m["close"], q if eng.s["phase"] == "IN_TRADE"
-                    or now.time() >= dtime(15, 55) else None)
+        # The live bot checks SPX every 30 s; a minute is replayed as its
+        # open, its two extremes (in the order the candle most likely made
+        # them) and its close, so a touch of the 8 EMA inside the minute is seen.
+        path = ([m["open"], m["low"], m["high"], m["close"]] if m["close"] >= m["open"]
+                else [m["open"], m["high"], m["low"], m["close"]])
+        for px in path:
+            q.spx = px
+            eng.on_tick(now, px, q if eng.s["phase"] in ("IN_TRADE", "ARMED")
+                        or now.time() >= dtime(15, 55) else None)
+            if eng.s["closed"]:
+                break
         if eng.s["closed"]:
             break
     return eng

@@ -552,6 +552,40 @@ def test_modes_roll_daily_bars_up_and_drop_the_running_period():
     assert sl.atr_levels(daily[:-1]) == {**sl.atr_levels(daily[:-1], mode="day")}
 
 
+def test_pullback_enters_on_the_live_touch_without_a_bar_close():
+    """User, 2026-12-10: "pullback is just to 8 EMA & not close"."""
+    e = fresh()
+    opt = FakeOption(15.0)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7340, 7312, 7338), rib(7338, ema8=7334),
+             None, opt)
+    assert e.s["phase"] == "ARMED" and e.s["armed_ema8"] == 7334
+    tol = se.PULLBACK_TOL_ATR * LV["atr"]                   # 13.06
+    e.on_tick(at(9, 52), 7334 + tol + 3, opt)               # still stretched: wait
+    assert e.s["phase"] == "ARMED"
+    e.on_tick(at(9, 53), 7334 + tol - 1, opt)               # touch, mid-bar
+    assert e.s["phase"] == "IN_TRADE"
+    t = e.s["trades"][0]
+    assert "T09:53:00" in t["entry_at"] and t["spx_entry"] == 7334 + tol - 1
+    assert "no bar close needed" in e.s["steps"][-5]["text"]
+
+
+def test_touch_inside_the_box_or_before_945_is_not_an_entry():
+    e = fresh()
+    opt = FakeOption(15.0)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7340, 7312, 7338),
+             rib(7338, ema8=CT + 2), None, opt)
+    e.on_tick(at(9, 52), CT - 1, opt)       # at the 8 EMA but back in the box
+    assert e.s["phase"] == "ARMED", "no entry while back inside the trigger box"
+    e2 = fresh()
+    e2.s.update(phase="ARMED", side="PUT", armed_ema8=7255.0)
+    e2.on_tick(at(9, 40), 7254.0, opt)
+    assert e2.s["phase"] == "ARMED", "no entries before 9:45"
+    e2.on_tick(at(9, 46), 7254.0, opt)
+    assert e2.s["phase"] == "IN_TRADE" and e2.s["trades"][0]["side"] == "PUT"
+
+
 def test_three_minute_bot_rolls_one_minute_bars_and_keeps_its_own_folder():
     import saty_bot
     from datetime import datetime as D
