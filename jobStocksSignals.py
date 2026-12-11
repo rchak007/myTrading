@@ -490,7 +490,8 @@ def main(no_push: bool = False):
     try:
         from saty_swing import attach_saty_columns
         log("Computing SATY swing...")
-        df, saty_msg = attach_saty_columns(df, SIGNALS_TICKERS, log_fn=log)
+        df, saty_msg = attach_saty_columns(df, SIGNALS_TICKERS, log_fn=log,
+                                           client=get_schwab_client())
         log(saty_msg)
     except Exception as e:
         log(f"⚠️  SATY swing failed (continuing without it): {e}")

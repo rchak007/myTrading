@@ -38,12 +38,14 @@ States, most actionable first:
 """
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pandas as pd
 
 import saty_levels as sl
 
 MODE = "swing"
-HISTORY = "3y"               # 15+ completed months for a 14-month ATR
 FAN_MIN_ATR = 0.03           # as saty_engine
 PULLBACK_TOL_ATR = 0.10      # as saty_engine
 OPTION_STOP = 0.50           # as saty_engine: -50% on the option
@@ -140,39 +142,127 @@ def evaluate(df: pd.DataFrame) -> dict | None:
     return out
 
 
-def fetch_daily_many(tickers, log=print) -> dict[str, pd.DataFrame]:
-    """One yfinance call for the lot. Only COMPLETED sessions are kept: a bar
-    dated today during market hours is a live bar, and a trigger has to be a
-    CLOSE."""
-    import yfinance as yf
+# Daily bars come from SCHWAB, the same feed as the SPX bots and the orders
+# engine. Chakravarti, 2026-12-11: *"make sure all SATY bot, and this
+# dashboard calcs all use Schwab api for getting the bars etc. and not
+# yahoo"*. No Yahoo fallback: a ticker Schwab cannot price shows "no swing
+# read" rather than a number from a different feed.
+#
+# A COMPLETED daily bar only changes once a day, while the signals job runs
+# many times a day, so each ticker's bars are cached on disk and fetched at
+# most twice per ET day: once during the day (bars up to yesterday) and once
+# after 16:15 ET (today's close). That keeps ~140 tickers well inside
+# Schwab's 120 requests/minute.
+CACHE_DIR = Path(os.getenv("MYTRADING_STATE_DIR",
+                           Path.home() / ".local" / "state" / "myTrading")) / "saty-daily"
+HISTORY_YEARS = 3            # 15+ completed months for a 14-month ATR
+CLOSE_DONE = (16, 15)        # ET: today's daily bar counts as closed after this
+PAUSE_S = 0.55               # between uncached Schwab calls (~110/min)
+
+
+def _now_et():
     from datetime import datetime
-    try:
-        import pytz
-        et = pytz.timezone("America/New_York")
-        now = datetime.now(et)
-    except Exception:                                    # pragma: no cover
-        now = datetime.now()
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("America/New_York"))
+
+
+def schwab_symbol(t: str) -> str | None:
+    """Schwab's spelling, or None for what Schwab doesn't carry (crypto)."""
+    t = str(t).upper().strip()
+    if not t or t.endswith("-USD") or "=" in t:
+        return None
+    if t.startswith("^"):                      # ^SPX -> $SPX
+        return "$" + t[1:]
+    return t
+
+
+def _cache_fresh(meta: dict, now) -> bool:
+    if meta.get("day") != str(now.date()):
+        return False
+    after_close = (now.hour, now.minute) >= CLOSE_DONE
+    return bool(meta.get("after_close")) or not after_close
+
+
+def _frame(candles, now) -> pd.DataFrame:
+    """Schwab candles -> High/Low/Close by ET date, COMPLETED sessions only."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    rows = {}
+    for c in candles or []:
+        d = datetime.fromtimestamp(c["datetime"] / 1000, et).date()
+        rows[pd.Timestamp(d)] = (float(c["high"]), float(c["low"]),
+                                 float(c["close"]))
+    df = pd.DataFrame.from_dict(rows, orient="index",
+                                columns=["High", "Low", "Close"]).sort_index()
+    if len(df) and df.index[-1].date() >= now.date() and (
+            now.hour, now.minute) < CLOSE_DONE:
+        df = df.iloc[:-1]                      # today's live bar is not a close
+    return df
+
+
+def fetch_daily_many(tickers, log=print, client=None, now=None) -> dict[str, pd.DataFrame]:
+    """Daily bars per ticker from Schwab price_history (cached, see above)."""
+    import json
+    import time
+    now = now or _now_et()
     tks = sorted({str(t).upper() for t in tickers if t})
-    if not tks:
-        return {}
-    raw = yf.download(tks, period=HISTORY, interval="1d", auto_adjust=False,
-                      group_by="ticker", progress=False, threads=True)
-    out = {}
+    out, raw, fetched, missing = {}, None, 0, []
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     for t in tks:
+        sym = schwab_symbol(t)
+        if sym is None:
+            continue
+        f = CACHE_DIR / f"{t.replace('/', '_')}.json"
+        body = None
         try:
-            df = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
-            df = df[["High", "Low", "Close"]].dropna()
-            if len(df) and df.index[-1].date() == now.date() and (
-                    now.hour, now.minute) < (16, 15):
-                df = df.iloc[:-1]
-            out[t] = df
+            cached = json.loads(f.read_text()) if f.exists() else None
+            if cached and _cache_fresh(cached, now):
+                body = cached
         except Exception:                               # noqa: BLE001
-            log(f"  SATY: no daily bars for {t}")
+            body = None
+        if body is None:
+            if raw is None:
+                if client is None:
+                    import jobStocksSignals as job
+                    client = job.get_schwab_client()
+                from stocks_orders import _raw_client
+                raw = _raw_client(client)
+            if fetched:
+                time.sleep(PAUSE_S)
+            fetched += 1
+            try:
+                r = raw.price_history(sym, periodType="year", period=HISTORY_YEARS,
+                                      frequencyType="daily", frequency=1,
+                                      endDate=int(time.time() * 1000))
+                js = r.json() if hasattr(r, "json") else r
+                candles = (js or {}).get("candles") or []
+            except Exception as e:                      # noqa: BLE001
+                log(f"  SATY: Schwab daily bars failed for {t} ({type(e).__name__})")
+                continue
+            body = {"day": str(now.date()),
+                    "after_close": (now.hour, now.minute) >= CLOSE_DONE,
+                    "candles": candles}
+            if candles:
+                try:
+                    f.write_text(json.dumps(body))
+                except Exception:                       # noqa: BLE001
+                    pass
+        df = _frame(body.get("candles"), now)
+        if len(df):
+            out[t] = df
+        else:
+            missing.append(t)
+    if missing:
+        log(f"  SATY: no Schwab daily bars for {', '.join(missing[:12])}"
+            + (" …" if len(missing) > 12 else ""))
+    log(f"  SATY: daily bars from Schwab for {len(out)} ticker(s) "
+        f"({fetched} fetched, {len(out) + len(missing) - fetched} from today's cache)")
     return out
 
 
-def compute_table(tickers, log=print) -> pd.DataFrame:
-    data = fetch_daily_many(tickers, log=log)
+def compute_table(tickers, log=print, client=None) -> pd.DataFrame:
+    data = fetch_daily_many(tickers, log=log, client=client)
     rows = []
     for t, df in data.items():
         try:
@@ -185,11 +275,11 @@ def compute_table(tickers, log=print) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["Ticker"] + COLS)
 
 
-def attach_saty_columns(df: pd.DataFrame, tickers, log_fn=print):
+def attach_saty_columns(df: pd.DataFrame, tickers, log_fn=print, client=None):
     """Merge the SATY columns onto the signals table (jobStocksSignals)."""
     if "Ticker" not in df.columns:
         return df, "SATY skipped: no Ticker column"
-    tab = compute_table(tickers, log=log_fn)
+    tab = compute_table(tickers, log=log_fn, client=client)
     if tab.empty:
         return df, "SATY skipped: nothing computed"
     df = df.drop(columns=[c for c in COLS if c in df.columns])

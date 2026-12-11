@@ -2676,6 +2676,94 @@ def _paint_due(ws, marks, last_col, log=print) -> None:
         log(f"⚠️  DUE: could not paint ({e})")
 
 
+SATY_TAB = os.getenv("GSHEET_SATY_TAB", "SATY-Trades")
+SATY_COL0 = "G"              # first column this code may write
+SATY_LAST = "Z"              # ...and the last; A-F are his, never touched
+SATY_ORDER = {"READY": 0, "SETUP": 1, "EXTENDED": 2, "TRIGGER": 3, "WAIT": 4}
+
+
+def build_saty_trades(tickers, signals_df, positions=None, opts=None,
+                      updated="") -> list[list]:
+    """Rows for SATY-Trades, starting at column G: [TICKER, line] pairs.
+
+    Chakravarti, 2026-12-11: *"I need the SATY SWING daily chart we are doing
+    on dashboard to additionally populate this tab - With TICKER on column G
+    and rest of SATY related notes from column H onwards. Dont touch anything
+    before Column G, thats my notes & watchlist. you can take multiple lines
+    for each ticker no issue."*
+
+    Same text as the Dashboard's SATY section (saty_swing.dashboard_lines +
+    holding_hint), most actionable state first, a blank row between tickers.
+    """
+    import saty_swing
+    opts = opts or {}
+    rows = [["TICKER", "SATY · Swing mode on the daily chart (Schwab bars)"
+             + (f"  ·  updated {updated}" if updated else "")]]
+    if signals_df is None or "Saty_State" not in getattr(signals_df, "columns", []):
+        rows.append(["", "— no SATY read this cycle —"])
+        return rows
+    held = {}
+    try:
+        p = positions[positions["Acct"] != TOTAL]
+        q = pd.to_numeric(p["Qty"], errors="coerce").fillna(0)
+        held = q.groupby(p["Ticker"].astype(str).str.upper()).sum().to_dict()
+    except Exception:                                    # noqa: BLE001
+        pass
+    want = {str(t).upper() for t in tickers}
+    sig = signals_df[signals_df["Ticker"].astype(str).str.upper().isin(want)]
+    recs = []
+    for _, r in sig.iterrows():
+        row = r.to_dict()
+        state = str(row.get("Saty_State") or "")
+        if not state or state.lower() == "nan":
+            continue
+        recs.append((SATY_ORDER.get(state, 9), str(row["Ticker"]).upper(), row))
+    recs.sort(key=lambda x: (x[0], x[1]))
+    # READY (a CALL or PUT to act on) on top, everything else below a divider.
+    # Chakravarti, 2026-12-11: *"ones ready for CALL/PUT to be on top and not
+    # ready ones below that"*.
+    if not any(o == 0 for o, _, _ in recs):
+        rows.append(["", "No CALL / PUT is READY today."])
+        rows.append(["", ""])
+    divided = False
+    for o, t, row in recs:
+        if o > 0 and not divided:
+            rows.append(["— NOT READY —", "setup / extended / chop / waiting"])
+            rows.append(["", ""])
+            divided = True
+        lines = saty_swing.dashboard_lines(
+            row, opts.get(t),
+            option_note="" if t in opts else "option not looked up this cycle")
+        hint = saty_swing.holding_hint(row, float(held.get(t, 0) or 0))
+        if hint:
+            lines.append(hint)
+        rows.append([t, lines[0]])
+        rows.extend(["", ln] for ln in lines[1:])
+        rows.append(["", ""])
+    return rows
+
+
+def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
+                      updated="") -> int:
+    """Write build_saty_trades() into G:Z of SATY-Trades. Columns A-F are
+    never read, cleared or written. Returns tickers written."""
+    try:
+        ws = book.worksheet(SATY_TAB)
+    except Exception:                                    # noqa: BLE001
+        log(f"SATY-Trades: no '{SATY_TAB}' tab — skipping")
+        return 0
+    rows = build_saty_trades(tickers, signals_df, positions, _SATY_OPTS, updated)
+    need = len(rows) + 20
+    if int(getattr(ws, "row_count", 0) or 0) < need:
+        ws.resize(rows=need)
+    ws.batch_clear([f"{SATY_COL0}1:{SATY_LAST}{max(need, ws.row_count)}"])
+    ws.update(values=rows, range_name=f"{SATY_COL0}1",
+              value_input_option="RAW")
+    n = sum(1 for r in rows[1:] if r[0] and not r[0].startswith("—"))
+    log(f"SATY-Trades: {n} ticker(s) written to {SATY_COL0}:H")
+    return n
+
+
 def write_rest_dashboard(book, positions, shown, log=print, **kw) -> int:
     """REST-DASHBOARD: every ticker in app.py that the Dashboard does not show.
 
@@ -2975,6 +3063,16 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
                                signals_df=signals_df)
     except Exception as e:                               # noqa: BLE001
         log(f"⚠️  CRYPTO skipped ({type(e).__name__}: {e})")
+
+    # SATY-Trades, wrapped like the others. Same tickers as the Dashboard's
+    # SATY section (held + BETH + IO-FUND).
+    try:
+        from zoneinfo import ZoneInfo
+        upd = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%a %b %d %I:%M %p PT")
+        write_saty_trades(book, dash_t, signals_df, positions, log=log,
+                          updated=upd)
+    except Exception as e:                               # noqa: BLE001
+        log(f"⚠️  SATY-Trades skipped ({type(e).__name__}: {e})")
 
     # DUE, wrapped independently for the same reason as the two above.
     try:
