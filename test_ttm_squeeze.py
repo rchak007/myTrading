@@ -89,12 +89,12 @@ def test_dashboard_row_is_labelled_and_painted_by_state():
         rows.append(v)
         return len(rows)
 
-    osh._ttm_row(add, marks, "AAA", sig)
-    osh._ttm_row(add, marks, "BBB", sig)
-    osh._ttm_row(add, marks, "ZZZ", sig)          # no row: nothing written
-    assert rows[1][1] == "TTM SQUEEZE" and "SQUEEZE ON" in rows[1][2]
-    assert marks["ttm_on"] == [2] and marks["ttm_bear"] == [4]
-    assert len(rows) == 4
+    osh._ttm_row(add, marks, "AAA", sig, "swing")
+    osh._ttm_row(add, marks, "BBB", sig, "swing")
+    osh._ttm_row(add, marks, "ZZZ", sig, "swing")  # no row: nothing written
+    assert rows[0][1] == "TTM SQUEEZE · D" and "SQUEEZE ON" in rows[0][2]
+    assert marks["ttm_on"] == [1] and marks["ttm_bear"] == [2]
+    assert len(rows) == 2
 
 
 if __name__ == "__main__":

@@ -27,33 +27,21 @@ def test_too_little_history_is_none():
     assert ss.evaluate(_df([100.0] * 40)) is None
 
 
-def test_ready_lines_carry_option_and_both_stops():
+def test_ready_lines_have_no_option_and_carry_the_stop():
     row = {"Saty_State": "READY", "Saty_Side": "CALL", "Saty_Why": "x",
            "Saty_Asof": "2026-12-09", "Saty_PC": 90, "Saty_ATR": 20,
            "Saty_Trig_Up": 94.7, "Saty_Trig_Dn": 85.3, "Saty_618_Up": 102.4,
            "Saty_618_Dn": 77.6, "Saty_Full_Up": 110, "Saty_Full_Dn": 70}
-    c = {"expiry": "2027-01-15", "strike": 100.0, "right": "C", "dte": 36,
-         "delta": 0.51, "bid": 4.0, "ask": 4.4}
-    lines = ss.dashboard_lines(row, c)
-    assert "mid $4.20 = $420/contract" in lines[2]
-    assert "option stop $2.10" in lines[2]
-    assert "daily close below 90" in lines[3]
+    lines = ss.dashboard_lines(row, "swing")
+    assert not any("Option" in ln or "contract" in ln for ln in lines)
+    assert "daily close below 90" in lines[2] and "Leans UP" in lines[2]
     assert ss.holding_hint(row, 0) == ""
     assert "add or buy back" in ss.holding_hint(row, 10)
     put = {**row, "Saty_Side": "PUT"}
     assert "trim" in ss.holding_hint(put, 10)
-
-
-def test_pick_option_prefers_atm_in_30_45_days():
-    base = {"right": "C", "bid": 5.0, "ask": 5.2, "mark": 5.1, "oi": 500}
-    chain = {"contracts": [
-        {**base, "strike": 100, "dte": 37, "delta": 0.52},
-        {**base, "strike": 110, "dte": 37, "delta": 0.30},
-        {**base, "strike": 100, "dte": 10, "delta": 0.50},   # too short
-        {**base, "strike": 100, "dte": 37, "delta": 0.50, "right": "P"},
-    ]}
-    c = ss.pick_option(chain, "CALL")
-    assert c["strike"] == 100 and c["dte"] == 37 and c["right"] == "C"
+    md = {k.replace("Saty_", "SatyMD_"): v for k, v in row.items()}
+    assert "1-hour close below 90" in ss.dashboard_lines(md, "multiday")[2]
+    assert "last week's close" in ss.dashboard_lines(md, "multiday")[1]
 
 
 # ── Schwab daily bars (2026-12-11: "use Schwab api ... and not yahoo") ──
@@ -106,30 +94,48 @@ def test_daily_bars_come_from_schwab_cached_and_without_todays_live_bar():
     assert out["AAPL"].index[-1].date() == date(2026, 12, 11)
 
 
-def test_saty_trades_rows_start_at_column_g_and_put_ready_first():
+def _lv(p):
+    return {p + "PC": 100, p + "ATR": 10, p + "Trig_Up": 102.36,
+            p + "Trig_Dn": 97.64, p + "618_Up": 106.18, p + "618_Dn": 93.82,
+            p + "Full_Up": 110, p + "Full_Dn": 90, p + "Asof": "2026-12-10"}
+
+
+def _sig3(t, md, md_side, sw="WAIT", pos="WAIT"):
+    r = {"Ticker": t, **_lv("SatyMD_"), **_lv("Saty_"), **_lv("SatyPos_"),
+         "SatyMD_State": md, "SatyMD_Side": md_side, "SatyMD_Why": "m",
+         "Saty_State": sw, "Saty_Side": "", "Saty_Why": "s",
+         "SatyPos_State": pos, "SatyPos_Side": "", "SatyPos_Why": "p",
+         "TTMMD_Line": "🔴 SQUEEZE ON", "TTM_Line": "⚪ no squeeze",
+         "TTMPos_Line": "🟢 FIRED"}
+    return r
+
+
+def test_saty_trades_a_is_ticker_bcd_are_modes_ready_on_multiday_first():
     import orders_sheet as osh
-    base = {"Saty_PC": 100, "Saty_ATR": 10, "Saty_Trig_Up": 102.36,
-            "Saty_Trig_Dn": 97.64, "Saty_618_Up": 106.18, "Saty_618_Dn": 93.82,
-            "Saty_Full_Up": 110, "Saty_Full_Dn": 90, "Saty_Asof": "2026-12-10"}
-    sig = pd.DataFrame([
-        {"Ticker": "AAA", "Saty_State": "WAIT", "Saty_Side": "", "Saty_Why": "box", **base},
-        {"Ticker": "BBB", "Saty_State": "READY", "Saty_Side": "CALL", "Saty_Why": "dip held", **base},
-        {"Ticker": "CCC", "Saty_State": "SETUP", "Saty_Side": "PUT", "Saty_Why": "x", **base},
-    ])
+    sig = pd.DataFrame([_sig3("AAA", "WAIT", ""), _sig3("BBB", "READY", "CALL"),
+                        _sig3("CCC", "SETUP", "PUT", sw="READY")])
     pos = pd.DataFrame([{"Ticker": "BBB", "Acct": "1", "Qty": 10},
                         {"Ticker": "BBB", "Acct": osh.TOTAL, "Qty": 10}])
-    rows = osh.build_saty_trades({"AAA", "BBB", "CCC"}, sig, pos, {})
-    assert rows[0][0] == "TICKER"
-    assert all(len(r) == 2 for r in rows)                  # G and H only
+    rows = osh.build_saty_trades({"AAA", "BBB", "CCC", "ZZZ"}, sig, pos)
+    assert rows[0][0] == "TICKER" and "MULTI-DAY" in rows[0][1]
+    assert "SWING" in rows[0][2] and "POSITION" in rows[0][3]
+    assert all(len(r) == 4 for r in rows)                  # A:D only
     tickers = [r[0] for r in rows[1:] if r[0] and not r[0].startswith("—")]
-    assert tickers == ["BBB", "CCC", "AAA"]                # READY, SETUP, WAIT
+    assert tickers == ["BBB", "CCC", "AAA"]                # by MULTI-DAY state
     names = [r[0] for r in rows]
     assert names.index("BBB") < names.index("— NOT READY —") < names.index("CCC")
-    bbb = [r[1] for r in rows if r[0] == "BBB" or r[0] == ""][:6]
-    assert any("You hold 10" in ln for ln in bbb)          # held qty, TOTAL not doubled
+    assert "" not in [r[0] + r[1] + r[2] + r[3] for r in rows]   # no blank rows
+    b = names.index("BBB")
+    block = rows[b:names.index("— NOT READY —")]
+    assert block[0][1].startswith("🟢 CALL READY")
+    assert any("TTM 1h: 🔴 SQUEEZE ON" == r[1] for r in block)
+    assert any("TTM D: ⚪ no squeeze" == r[2] for r in block)
+    assert any("TTM W: 🟢 FIRED" == r[3] for r in block)
+    assert any("You hold 10" in r[1] for r in block)       # TOTAL not doubled
+    assert rows[-1][0] == "— NO READ —" and "ZZZ" in rows[-1][1]
 
 
-def test_saty_trades_never_touches_columns_a_to_f():
+def test_saty_trades_writes_from_row_52_only():
     import orders_sheet as osh
 
     class WS:
@@ -141,11 +147,56 @@ def test_saty_trades_never_touches_columns_a_to_f():
 
     ws = WS()
     book = type("B", (), {"worksheet": lambda self, n: ws})()
-    sig = pd.DataFrame([{"Ticker": "AAA", "Saty_State": "WAIT", "Saty_Side": "",
-                         "Saty_Why": "box", "Saty_PC": 1, "Saty_Asof": "x"}])
+    sig = pd.DataFrame([_sig3("AAA", "WAIT", "")])
     osh.write_saty_trades(book, {"AAA"}, sig, None, log=lambda *_: None)
-    assert ws.updates == ["G1"]
-    assert all(r.startswith("G") for r in ws.cleared)
+    assert ws.updates == ["A52"]
+    assert ws.cleared and all(r.startswith("A52:") for r in ws.cleared)
+
+
+def test_hourly_rollup_matches_tradingview_hours_and_drops_the_live_one():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    c = []
+    for hh, mm, px in [(9, 0, 1), (9, 30, 10), (10, 0, 11), (10, 30, 12), (11, 0, 13),
+                       (15, 30, 20), (16, 0, 99)]:
+        t = datetime(2026, 12, 11, hh, mm, tzinfo=et)
+        c.append({"datetime": int(t.timestamp() * 1000), "high": px + 1,
+                  "low": px - 1, "close": px})
+    now = datetime(2026, 12, 11, 11, 15, tzinfo=et)       # 10:30 bar still live
+    h = ss.to_hourly(c, now)
+    assert [b["t"].strftime("%H:%M") for b in h] == ["09:30"]
+    assert h[0]["close"] == 11 and h[0]["high"] == 12 and h[0]["low"] == 9
+    later = datetime(2026, 12, 11, 17, 0, tzinfo=et)
+    h = ss.to_hourly(c, later)
+    assert [b["t"].strftime("%H:%M") for b in h] == ["09:30", "10:30", "15:30"]
+
+
+def test_weekly_drops_the_running_week():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    days = pd.bdate_range("2026-11-30", "2026-12-10")      # Thu Dec 10 last
+    d = [{"t": i.to_pydatetime(), "high": 2.0, "low": 1.0, "close": 1.5} for i in days]
+    wed = datetime(2026, 12, 10, 12, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert len(ss.weekly(d, wed)) == 1
+    sat = datetime(2026, 12, 12, 12, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert len(ss.weekly(d, sat)) == 2
+
+
+def test_table_has_all_three_modes():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    df = _df([100 * 1.002 ** i for i in range(1300)])
+    t0 = datetime(2026, 9, 1, 9, 30, tzinfo=ZoneInfo("America/New_York"))
+    hourly = [{"t": t0 + timedelta(hours=i), "high": 101 + i * .01,
+               "low": 99 + i * .01, "close": 100 + i * .01} for i in range(300)]
+    tab = ss.table_from({"AAA": df}, log=lambda *_: None, hourly={"AAA": hourly},
+                        now=datetime(2030, 1, 1, tzinfo=ZoneInfo("America/New_York")))
+    r = tab.iloc[0]
+    for p in ("SatyMD_", "Saty_", "SatyPos_"):
+        assert isinstance(r[p + "State"], str) and r[p + "State"], p
+    for p in ("TTMMD_", "TTM_", "TTMPos_"):
+        assert str(r[p + "Line"]).strip(), p
 
 
 def test_over_70pct_of_month_atr_used_is_late_not_ready():

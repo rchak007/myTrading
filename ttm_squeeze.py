@@ -200,12 +200,13 @@ def columns(bars, bar: str = "daily") -> dict:
             "TTM_Color": r["color"], "TTM_Line": text(r, bar)}
 
 
-def highlight_from_row(row) -> str:
-    """Same paint key from a signals row (the CSV columns above)."""
-    g = (lambda k: row.get(k) if hasattr(row, "get") else None)
-    st = str(g("TTM_State") or "")
+def highlight_from_row(row, pfx: str = "TTM_") -> str:
+    """Same paint key from a signals row (the CSV columns above; `pfx` picks
+    the mode: TTM_ daily, TTMMD_ 1-hour, TTMPos_ weekly)."""
+    g = (lambda k: row.get(pfx + k) if hasattr(row, "get") else None)
+    st = str(g("State") or "")
     if st == "ON":
         return "ttm_on"
     if st == "FIRED":
-        return "ttm_bull" if str(g("TTM_Side")) == "BULL" else "ttm_bear"
+        return "ttm_bull" if str(g("Side")) == "BULL" else "ttm_bear"
     return "ttm_off"

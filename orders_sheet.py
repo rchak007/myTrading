@@ -797,32 +797,8 @@ NOTES_TAB = os.getenv("GSHEET_NOTES_TAB", "NOTES")
 NOTES_SHOWN = 3
 _SHEET_NOTES: dict[str, list[tuple[str, str]]] = {}
 
-# SATY swing options, {TICKER: contract dict or None}, filled once per cycle
-# by load_saty_options() for READY tickers only — a chain per ticker per
-# cycle for ~60 names would spend the Schwab rate limit on rows that say WAIT.
-_SATY_OPTS: dict[str, dict | None] = {}
-
-
-def load_saty_options(client_wrapper, signals_df, tickers, log=print) -> None:
-    global _SATY_OPTS
-    _SATY_OPTS = {}
-    try:
-        import option_chain as oc
-        import saty_swing
-        if signals_df is None or "Saty_State" not in signals_df.columns:
-            return
-        want = {str(t).upper() for t in tickers}
-        hit = signals_df[(signals_df["Saty_State"] == "READY")
-                         & signals_df["Ticker"].astype(str).str.upper().isin(want)]
-        for _, r in hit.iterrows():
-            t = str(r["Ticker"]).upper()
-            ch = oc.fetch_chain(client_wrapper, t, days_out=65, log=log)
-            _SATY_OPTS[t] = (saty_swing.pick_option(ch, str(r["Saty_Side"]))
-                             if ch else None)
-        if len(hit):
-            log(f"SATY: option looked up for {len(hit)} READY ticker(s)")
-    except Exception as e:                               # noqa: BLE001
-        log(f"⚠️  SATY options skipped: {e}")
+# SATY: no option lookups since 2026-12-12 (Chakravarti: "i dont need any
+# options related data").
 
 
 def parse_sheet_notes(values) -> dict[str, list[tuple[str, str]]]:
@@ -1625,58 +1601,53 @@ def _beth_tickers(log=print, name="BETH_FUNDS") -> set:
     return set()
 
 
-def _saty_rows(add, marks, ticker, signals_df, grp) -> None:
-    """The SATY section of one ticker block. Never raises."""
+def _signal_row(ticker, signals_df) -> dict:
+    if signals_df is None or "Ticker" not in getattr(signals_df, "columns", []):
+        return {}
+    hit = signals_df[signals_df["Ticker"].astype(str).str.upper()
+                     == str(ticker).upper()]
+    return hit.iloc[0].to_dict() if len(hit) else {}
+
+
+def _saty_rows(add, marks, ticker, signals_df, grp, mode="swing") -> None:
+    """One mode's SATY section of a ticker block. Never raises."""
+    import saty_swing
+    label = saty_swing.MODE_INFO[mode]["label"]
     try:
-        import saty_swing
-        row = {}
-        if signals_df is not None and "Saty_State" in signals_df.columns:
-            hit = signals_df[signals_df["Ticker"].astype(str).str.upper()
-                             == str(ticker).upper()]
-            if len(hit):
-                row = hit.iloc[0].to_dict()
-        t = str(ticker).upper()
-        lines = saty_swing.dashboard_lines(
-            row, _SATY_OPTS.get(t),
-            option_note=("" if t in _SATY_OPTS
-                         else "option not looked up this cycle"))
+        row = _signal_row(ticker, signals_df)
+        lines = saty_swing.dashboard_lines(row, mode)
         held = 0.0
         try:
             g2 = grp[grp["Acct"] != TOTAL]
             held = float(pd.to_numeric(g2["Qty"], errors="coerce").fillna(0).sum())
         except Exception:                                # noqa: BLE001
             pass
-        hint = saty_swing.holding_hint(row, held)
+        hint = saty_swing.holding_hint(row, held, mode)
         if hint:
             lines.append(hint)
-        add([])
-        first = add(["", "SATY", lines[0]])
+        first = add(["", label, lines[0]])
         marks["label"].append(first)
         for ln in lines[1:]:
             add(["", "", ln])
     except Exception as e:                               # noqa: BLE001
-        add(["", "SATY", f"— unavailable ({type(e).__name__}) —"])
+        add(["", label, f"— unavailable ({type(e).__name__}) —"])
 
 
-def _ttm_row(add, marks, ticker, signals_df) -> None:
-    """One TTM SQUEEZE line; the text cells painted by state. Never raises."""
+def _ttm_row(add, marks, ticker, signals_df, mode="swing") -> None:
+    """One TTM SQUEEZE line for a mode; the text cells painted by state."""
+    import saty_swing
+    import ttm_squeeze
+    info = saty_swing.MODE_INFO[mode]
     try:
-        import ttm_squeeze
-        row = {}
-        if signals_df is not None and "TTM_Line" in signals_df.columns:
-            hit = signals_df[signals_df["Ticker"].astype(str).str.upper()
-                             == str(ticker).upper()]
-            if len(hit):
-                row = hit.iloc[0].to_dict()
-        line = str(row.get("TTM_Line") or "")
-        if not line or line.lower() == "nan":
-            return                       # no daily bars (e.g. no Schwab symbol)
-        add([])
-        r = add(["", "TTM SQUEEZE", line])
+        row = _signal_row(ticker, signals_df)
+        line = saty_swing.ttm_line(row, mode)
+        if not line:
+            return                       # no bars (e.g. no Schwab symbol)
+        r = add(["", f"TTM SQUEEZE · {info['short']}", line])
         marks["label"].append(r)
-        marks[ttm_squeeze.highlight_from_row(row)].append(r)
+        marks[ttm_squeeze.highlight_from_row(row, info["ttm"])].append(r)
     except Exception as e:                               # noqa: BLE001
-        add(["", "TTM SQUEEZE", f"— unavailable ({type(e).__name__}) —"])
+        add(["", f"TTM SQUEEZE · {info['short']}", f"— unavailable ({type(e).__name__}) —"])
 
 
 def build_dashboard(positions: pd.DataFrame, orders_df=None,
@@ -2054,15 +2025,18 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
         # ~0.50 delta 30-45 day contract with the 0DTE playbook's stops.
         # Main Dashboard only (`only` is None) — REST-DASHBOARD and CRYPTO
         # are not his trading universe for this.
-        if only is None and want("ORDERS"):
-            _saty_rows(add, marks, ticker, signals_df, grp)
-
-        # TTM SQUEEZE, daily bars, on the Dashboard AND REST-DASHBOARD
-        # (Chakravarti, 2026-12-12: "I need a line in my dashboard and
-        # REST-dashboard too with a line for TTD-SQUEEZE info. and highlight
-        # the cell appropriatedly"). Not on CRYPTO: its sections exclude it.
-        if want("TTM"):
-            _ttm_row(add, marks, ticker, signals_df)
+        #
+        # 2026-12-12: all three modes, each followed by its TTM Squeeze, on
+        # the Dashboard AND REST-DASHBOARD ("SATY-MULTI-DAY ... have TTD
+        # Squeeze row for MULTI DAY, Then SATY-SWING followed by TTD Squeeze
+        # for swing. etc."; "yes REST should get all too"). Not on CRYPTO:
+        # its sections exclude SATY.
+        if want("SATY"):
+            import saty_swing
+            add([])
+            for mode in saty_swing.MODES:
+                _saty_rows(add, marks, ticker, signals_df, grp, mode)
+                _ttm_row(add, marks, ticker, signals_df, mode)
 
         # ORDERS. Skipped entirely on a tab that has no brokerage side to
         # it — the CRYPTO tab holds subnet alpha in a Bittensor wallet, and
@@ -2718,33 +2692,33 @@ def _paint_due(ws, marks, last_col, log=print) -> None:
 
 
 SATY_TAB = os.getenv("GSHEET_SATY_TAB", "SATY-Trades")
-SATY_COL0 = "G"              # first column this code may write
-SATY_LAST = "Z"              # ...and the last; A-F are his, never touched
 SATY_CRYPTO_TAB = os.getenv("GSHEET_SATY_CRYPTO_TAB", "SATY-Crypto")
+# Chakravarti, 2026-12-12: *"WRite after row 51 - only ... I will use rows 1-50
+# for my notes stuff"*, *"column A we should use for TICKER on row 52"*. So:
+# rows 1-51 are his and never touched; row 52 is the header; A = ticker,
+# B = MULTI-DAY, C = SWING, D = POSITION, each with its TTM Squeeze under it.
+SATY_ROW0 = 52
+SATY_LAST = "Z"              # clear A52:Z — a stale wider layout must not linger
 SATY_ORDER = {"READY": 0, "SETUP": 1, "LATE": 2, "EXTENDED": 3, "TRIGGER": 4,
               "WAIT": 5}
 
 
-def build_saty_trades(tickers, signals_df, positions=None, opts=None,
-                      updated="", crypto=False) -> list[list]:
-    """Rows for SATY-Trades, starting at column G: [TICKER, line] pairs.
+def build_saty_trades(tickers, signals_df, positions=None, updated="",
+                      crypto=False) -> list[list]:
+    """Rows for SATY-Trades / SATY-Crypto from row 52: [TICKER, MD, SW, POS].
 
-    Chakravarti, 2026-12-11: *"I need the SATY SWING daily chart we are doing
-    on dashboard to additionally populate this tab - With TICKER on column G
-    and rest of SATY related notes from column H onwards. Dont touch anything
-    before Column G, thats my notes & watchlist. you can take multiple lines
-    for each ticker no issue."*
-
-    Same text as the Dashboard's SATY section (saty_swing.dashboard_lines +
-    holding_hint), most actionable state first, a blank row between tickers.
+    One ticker per block, the same ticker across all three columns. Sorted
+    by the MULTI-DAY read: a CALL / PUT READY there first (his choice), then
+    the rest by MULTI-DAY state. No blank rows between tickers.
     """
     import saty_swing
-    opts = opts or {}
-    rows = [["TICKER", "SATY · Swing mode on the daily chart ("
-             + ("Yahoo bars, daily close = 00:00 UTC" if crypto else "Schwab bars") + ")"
-             + (f"  ·  updated {updated}" if updated else "")]]
-    if signals_df is None or "Saty_State" not in getattr(signals_df, "columns", []):
-        rows.append(["", "— no SATY read this cycle —"])
+    modes = saty_swing.MODES
+    src = "Yahoo bars" if crypto else "Schwab bars"
+    rows = [["TICKER"] + [f"{saty_swing.MODE_INFO[m]['label']} · "
+                          f"{saty_swing.MODE_INFO[m]['bar']} bars" for m in modes]]
+    rows[0][1] += f"  ({src}" + (f" · updated {updated}" if updated else "") + ")"
+    if signals_df is None or "Ticker" not in getattr(signals_df, "columns", []):
+        rows.append(["", "— no SATY read this cycle —", "", ""])
         return rows
     held = {}
     try:
@@ -2758,60 +2732,56 @@ def build_saty_trades(tickers, signals_df, positions=None, opts=None,
     recs = []
     for _, r in sig.iterrows():
         row = r.to_dict()
-        state = str(row.get("Saty_State") or "")
-        if not state or state.lower() == "nan":
+        if not any(saty_swing.state_of(row, m) for m in modes):
             continue
-        recs.append((SATY_ORDER.get(state, 9), str(row["Ticker"]).upper(), row))
+        md = saty_swing.state_of(row, "multiday")
+        recs.append((SATY_ORDER.get(md, 9), str(row["Ticker"]).upper(), row))
     recs.sort(key=lambda x: (x[0], x[1]))
-    # READY (a CALL or PUT to act on) on top, everything else below a divider.
-    # Chakravarti, 2026-12-11: *"ones ready for CALL/PUT to be on top and not
-    # ready ones below that"*.
     if not any(o == 0 for o, _, _ in recs):
-        rows.append(["", "No CALL / PUT is READY today."])
-        rows.append(["", ""])
+        rows.append(["", "No CALL / PUT is READY on MULTI-DAY now.", "", ""])
     divided = False
     for o, t, row in recs:
-        if o > 0 and not divided:
-            rows.append(["— NOT READY —", "setup / late / extended / chop / waiting"])
-            rows.append(["", ""])
+        if o > 0 and not divided and any(x == 0 for x, _, _ in recs):
+            rows.append(["— NOT READY —", "(on MULTI-DAY)", "", ""])
             divided = True
-        lines = saty_swing.dashboard_lines(
-            row, opts.get(t), crypto=crypto,
-            option_note="" if t in opts else "option not looked up this cycle")
-        hint = saty_swing.holding_hint(row, float(held.get(t, 0) or 0))
-        if hint:
-            lines.append(hint)
-        rows.append([t, lines[0]])
-        rows.extend(["", ln] for ln in lines[1:])
-        rows.append(["", ""])
+        cols = []
+        for m in modes:
+            lines = saty_swing.dashboard_lines(row, m, crypto=crypto)
+            hint = saty_swing.holding_hint(row, float(held.get(t, 0) or 0), m)
+            if hint:
+                lines.append(hint)
+            sq = saty_swing.ttm_line(row, m)
+            lines.append(f"TTM {saty_swing.MODE_INFO[m]['short']}: {sq}" if sq
+                         else "TTM: —")
+            cols.append(lines)
+        for k in range(max(len(c) for c in cols)):
+            rows.append([t if k == 0 else ""] + [c[k] if k < len(c) else "" for c in cols])
     have = {t for _, t, _ in recs}
     short = sorted(want - have)
     if short:
-        rows.append(["— NO READ —", "not enough daily history for Swing mode "
-                     "(needs ~15 months) or no bars: " + ", ".join(short)])
+        rows.append(["— NO READ —", "no bars or not enough history: "
+                     + ", ".join(short), "", ""])
     return rows
 
 
 def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
                       updated="", tab=None, crypto=False) -> int:
-    """Write build_saty_trades() into G:Z of SATY-Trades (or SATY-Crypto).
-    Columns A-F are never read, cleared or written. Returns tickers written."""
+    """Write build_saty_trades() from A52 down. Rows 1-51 are never touched."""
     tab = tab or SATY_TAB
     try:
         ws = book.worksheet(tab)
     except Exception:                                    # noqa: BLE001
-        log(f"{tab}: no '{tab}' tab — skipping")
+        log(f"{tab}: no such tab — skipping")
         return 0
-    rows = build_saty_trades(tickers, signals_df, positions,
-                             {} if crypto else _SATY_OPTS, updated, crypto=crypto)
-    need = len(rows) + 20
+    rows = build_saty_trades(tickers, signals_df, positions, updated, crypto=crypto)
+    need = SATY_ROW0 + len(rows) + 20
     if int(getattr(ws, "row_count", 0) or 0) < need:
         ws.resize(rows=need)
-    ws.batch_clear([f"{SATY_COL0}1:{SATY_LAST}{max(need, ws.row_count)}"])
-    ws.update(values=rows, range_name=f"{SATY_COL0}1",
-              value_input_option="RAW")
-    n = sum(1 for r in rows[1:] if r[0] and not r[0].startswith("—"))
-    log(f"{tab}: {n} ticker(s) written to {SATY_COL0}:H")
+    end = max(need, int(getattr(ws, "row_count", 0) or 0))
+    ws.batch_clear([f"A{SATY_ROW0}:{SATY_LAST}{end}"])
+    ws.update(values=rows, range_name=f"A{SATY_ROW0}", value_input_option="RAW")
+    n = sum(1 for r in rows[1:] if r[0] and not str(r[0]).startswith("—"))
+    log(f"{tab}: {n} ticker(s) written from row {SATY_ROW0} (A:D)")
     return n
 
 
@@ -3082,9 +3052,9 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
                                    "Ticker"].astype(str).str.upper())
         dash_t |= _beth_tickers(log=lambda *_: None)
         dash_t |= _beth_tickers(name="IO_FUND", log=lambda *_: None)
-        load_saty_options(client_wrapper, signals_df, dash_t, log=log)
     except Exception as e:                               # noqa: BLE001
-        log(f"⚠️  SATY options skipped: {e}")
+        dash_t = set()
+        log(f"⚠️  SATY ticker list skipped: {e}")
 
     n_dash = write_dashboard(book, positions, orders_df, quotes, fenced,
                              log=log, signals_df=signals_df,
@@ -3125,7 +3095,7 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
     except Exception as e:                               # noqa: BLE001
         log(f"⚠️  SATY-Trades skipped ({type(e).__name__}: {e})")
 
-    # SATY-Crypto: the same read, same layout (G onwards), for every crypto
+    # SATY-Crypto: the same read, same layout (row 52, A:D), for every crypto
     # name in app.py — CRYPTO_DASHBOARD plus the bots' CRYPTO_TICKERS.
     # Chakravarti, 2026-12-11. Prices from Yahoo, as the CRYPTO tab.
     try:
