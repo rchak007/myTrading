@@ -190,6 +190,10 @@ def replay(day: date, bar_min: int, atr: float | None, prev_close: float | None,
                 prior = [x["volume"] for t, x in sorted(spy.items()) if t < b["t"]][-10:]
                 sp["avg"] = sum(prior) / len(prior) if prior else 0
             bar = {**b, "t_close": b["t"] + timedelta(minutes=bar_min)}
+            try:                         # logged only at the trigger, as live
+                bar["ttm"] = sb.ttm_squeeze.read([x for x in bars if x["t"] <= b["t"]])
+            except Exception:                            # noqa: BLE001
+                bar["ttm"] = None
             before, n = eng.s["phase"], len(eng.s["steps"])
             eng.on_bar(now, bar, rib, sp, q)
             try:

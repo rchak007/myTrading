@@ -1658,6 +1658,27 @@ def _saty_rows(add, marks, ticker, signals_df, grp) -> None:
         add(["", "SATY", f"— unavailable ({type(e).__name__}) —"])
 
 
+def _ttm_row(add, marks, ticker, signals_df) -> None:
+    """One TTM SQUEEZE line; the text cells painted by state. Never raises."""
+    try:
+        import ttm_squeeze
+        row = {}
+        if signals_df is not None and "TTM_Line" in signals_df.columns:
+            hit = signals_df[signals_df["Ticker"].astype(str).str.upper()
+                             == str(ticker).upper()]
+            if len(hit):
+                row = hit.iloc[0].to_dict()
+        line = str(row.get("TTM_Line") or "")
+        if not line or line.lower() == "nan":
+            return                       # no daily bars (e.g. no Schwab symbol)
+        add([])
+        r = add(["", "TTM SQUEEZE", line])
+        marks["label"].append(r)
+        marks[ttm_squeeze.highlight_from_row(row)].append(r)
+    except Exception as e:                               # noqa: BLE001
+        add(["", "TTM SQUEEZE", f"— unavailable ({type(e).__name__}) —"])
+
+
 def build_dashboard(positions: pd.DataFrame, orders_df=None,
                     quotes: dict | None = None,
                     fenced: set | None = None,
@@ -1701,7 +1722,8 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
              "intent": [], "option": [], "ind": [], "beth": [],
              "note": [], "fin_good": [], "fin_bad": [], "fin_neutral": [],
              "peg": [], "fib_buy": [], "fib_trim": [], "fib_hold": [],
-             "formula": []}
+             "formula": [], "ttm_on": [], "ttm_bull": [], "ttm_bear": [],
+             "ttm_off": []}
 
     # Which (acct, ticker) have a resting BUY — so a seed waiting to be spent
     # by one can be painted yellow rather than looking freely available.
@@ -2035,6 +2057,13 @@ def build_dashboard(positions: pd.DataFrame, orders_df=None,
         if only is None and want("ORDERS"):
             _saty_rows(add, marks, ticker, signals_df, grp)
 
+        # TTM SQUEEZE, daily bars, on the Dashboard AND REST-DASHBOARD
+        # (Chakravarti, 2026-12-12: "I need a line in my dashboard and
+        # REST-dashboard too with a line for TTD-SQUEEZE info. and highlight
+        # the cell appropriatedly"). Not on CRYPTO: its sections exclude it.
+        if want("TTM"):
+            _ttm_row(add, marks, ticker, signals_df)
+
         # ORDERS. Skipped entirely on a tab that has no brokerage side to
         # it — the CRYPTO tab holds subnet alpha in a Bittensor wallet, and
         # "— no open orders —" under every block would be noise asserting
@@ -2335,6 +2364,18 @@ def _paint(ws, marks, log):
                           {"backgroundColor": dict(zip(
                                ("red", "green", "blue"), rgb)),
                            "textFormat": {"bold": True}})
+        # TTM SQUEEZE, C to the last column (B keeps the yellow label).
+        # Orange = red dots, squeeze building; green / red = fired up / down
+        # in the last 8 bars; faint grey = nothing going on.
+        for key, rgb in (("ttm_on", (1.0, 0.80, 0.55)),
+                         ("ttm_bull", (0.72, 0.93, 0.72)),
+                         ("ttm_bear", (0.98, 0.76, 0.76)),
+                         ("ttm_off", (0.96, 0.96, 0.98))):
+            if marks.get(key):
+                ws.format([f"C{r}:{_last_col()}{r}" for r in marks[key]],
+                          {"backgroundColor": dict(zip(
+                               ("red", "green", "blue"), rgb)),
+                           "textFormat": {"bold": key != "ttm_off"}})
         if marks.get("peg"):
             ws.format(marks["peg"],
                       {"backgroundColor": {"red": 0.98, "green": 0.65,

@@ -393,6 +393,14 @@ class Engine:
                       f"{'agrees' if agree else 'disagrees'} with {side}.")
         else:
             self.step(10, now, "(logged only) SPY volume unavailable this bar.")
+        # TTM Squeeze on this bot's own bars, LOGGED ONLY (2026-12-12: "For
+        # Saty bot, we can calculate but i will later tell how to use ... just
+        # mention what is the status of TTM Squeeze at the Trigger").
+        if "ttm" in bar:
+            import ttm_squeeze
+            self.step(10, now, "(logged only) "
+                      + ttm_squeeze.text(bar.get("ttm"), self.bar),
+                      title="TTM Squeeze")
         if ok:
             s["phase"], s["side"], s["last_skip"] = "ARMED", side, None
             ema8 = s["armed_ema8"] = rib["ema8"]

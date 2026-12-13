@@ -350,16 +350,25 @@ def fetch_crypto_daily(tickers, log=print, now=None) -> dict[str, pd.DataFrame]:
 
 
 def table_from(data: dict, log=print) -> pd.DataFrame:
+    import ttm_squeeze
     rows = []
     for t, df in data.items():
         try:
             r = evaluate(df)
         except Exception as e:                          # noqa: BLE001
             log(f"  SATY: {t} failed ({e})")
-            continue
-        if r:
-            rows.append({"Ticker": t, **r})
-    return pd.DataFrame(rows, columns=["Ticker"] + COLS)
+            r = None
+        # TTM Squeeze on the same daily bars (2026-12-12). Its own try: a
+        # squeeze failure must not cost the SATY read, nor the reverse — it
+        # needs ~40 bars where Swing mode needs ~15 months.
+        try:
+            sq = ttm_squeeze.columns(_bars(df.dropna(subset=["High", "Low", "Close"])))
+        except Exception as e:                          # noqa: BLE001
+            log(f"  TTM: {t} failed ({e})")
+            sq = {}
+        if r or sq:
+            rows.append({"Ticker": t, **(r or {}), **sq})
+    return pd.DataFrame(rows, columns=["Ticker"] + COLS + ttm_squeeze.COLS)
 
 
 def compute_crypto_table(tickers, log=print) -> pd.DataFrame:
@@ -377,10 +386,13 @@ def attach_saty_columns(df: pd.DataFrame, tickers, log_fn=print, client=None):
     tab = compute_table(tickers, log=log_fn, client=client)
     if tab.empty:
         return df, "SATY skipped: nothing computed"
-    df = df.drop(columns=[c for c in COLS if c in df.columns])
+    import ttm_squeeze
+    df = df.drop(columns=[c for c in COLS + ttm_squeeze.COLS if c in df.columns])
     df = df.merge(tab, on="Ticker", how="left")
     n = tab["Saty_State"].value_counts().to_dict()
-    return df, "SATY swing: " + ", ".join(f"{k} {v}" for k, v in sorted(n.items()))
+    sq = tab["TTM_State"].value_counts().to_dict()
+    return df, ("SATY swing: " + ", ".join(f"{k} {v}" for k, v in sorted(n.items()))
+                + " · TTM squeeze: " + ", ".join(f"{k} {v}" for k, v in sorted(sq.items())))
 
 
 # ───────────────────────────────────────────────────────── the option

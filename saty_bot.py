@@ -63,6 +63,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import saty_levels as sl                                   # noqa: E402
+import ttm_squeeze                                         # noqa: E402
 from saty_engine import Engine, FAN_MIN_ATR                # noqa: E402
 
 ET = ZoneInfo("America/New_York")
@@ -745,6 +746,10 @@ def run(preview: bool = False) -> int:
                              if t < b["t"]][-10:]
                     spy["avg"] = sum(prior) / len(prior) if prior else 0
                 bar = {**b, "t_close": b["t"] + timedelta(minutes=BAR_MIN)}
+                try:                     # logged only at the trigger (2026-12-12)
+                    bar["ttm"] = ttm_squeeze.read([x for x in closed if x["t"] <= b["t"]])
+                except Exception:                        # noqa: BLE001
+                    bar["ttm"] = None
                 phase_before, n_before = eng.s["phase"], len(eng.s["steps"])
                 eng.on_bar(now, bar, rib, spy, quote)
                 try:
