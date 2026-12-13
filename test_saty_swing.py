@@ -153,6 +153,30 @@ def test_saty_trades_writes_from_row_52_only():
     assert ws.cleared and all(r.startswith("A52:") for r in ws.cleared)
 
 
+def test_saty_trades_waits_out_the_sheets_write_quota():
+    """2026-12-13: [429] write quota per minute skipped both SATY tabs."""
+    import orders_sheet as osh
+
+    class WS:
+        row_count, col_count = 100, 26
+        def __init__(self): self.fails, self.updates = 2, []
+        def batch_clear(self, r):
+            if self.fails:
+                self.fails -= 1
+                raise Exception("APIError: [429]: Quota exceeded for quota metric "
+                                "'Write requests'")
+        def update(self, values, range_name, value_input_option):
+            self.updates.append(range_name)
+        def resize(self, rows=None, cols=None): pass
+
+    ws, slept = WS(), []
+    book = type("B", (), {"worksheet": lambda self, n: ws})()
+    sig = pd.DataFrame([_sig3("AAA", "WAIT", "")])
+    osh.write_saty_trades(book, {"AAA"}, sig, None, log=lambda *_: None,
+                          sleep=slept.append)
+    assert ws.updates == ["A52"] and slept == [65, 65]
+
+
 def test_saty_trades_clear_stays_inside_a_narrow_tab():
     """He deleted the old G:Z columns: clearing A52:Z then failed the write."""
     import orders_sheet as osh

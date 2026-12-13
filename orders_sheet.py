@@ -2764,30 +2764,60 @@ def build_saty_trades(tickers, signals_df, positions=None, updated="",
     return rows
 
 
+SHEETS_QUOTA_WAIT = 65       # seconds; the write quota is per minute
+SHEETS_QUOTA_TRIES = 4
+
+
+def _quota_retry(fn, *a, log=print, what="write", sleep=None, **kw):
+    """Call a Sheets write; on 429 (write quota per minute) wait and retry.
+
+    2026-12-13: SATY-Trades and SATY-Crypto were skipped two runs in a row
+    with "[429] Quota exceeded ... Write requests per minute per user": the
+    Dashboard + REST-DASHBOARD (now with 6 SATY/TTM rows per ticker) had used
+    the minute's quota just before. Waiting a minute is all it takes.
+    """
+    import time
+    sleep = sleep or time.sleep
+    for k in range(SHEETS_QUOTA_TRIES):
+        try:
+            return fn(*a, **kw)
+        except Exception as e:                           # noqa: BLE001
+            msg = str(e)
+            if ("429" not in msg and "Quota exceeded" not in msg) \
+                    or k == SHEETS_QUOTA_TRIES - 1:
+                raise
+            log(f"  {what}: Sheets write quota hit — waiting "
+                f"{SHEETS_QUOTA_WAIT}s, then retry {k + 1}/{SHEETS_QUOTA_TRIES - 1}")
+            sleep(SHEETS_QUOTA_WAIT)
+
+
 def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
-                      updated="", tab=None, crypto=False) -> int:
+                      updated="", tab=None, crypto=False, sleep=None) -> int:
     """Write build_saty_trades() from A52 down. Rows 1-51 are never touched."""
     tab = tab or SATY_TAB
+    q = (lambda fn, *a, **kw: _quota_retry(fn, *a, log=log, what=tab, sleep=sleep, **kw))
     try:
-        ws = book.worksheet(tab)
-    except Exception:                                    # noqa: BLE001
+        ws = q(book.worksheet, tab)
+    except Exception as e:                               # noqa: BLE001
+        if "429" in str(e) or "Quota" in str(e):
+            raise
         log(f"{tab}: no such tab — skipping")
         return 0
     rows = build_saty_trades(tickers, signals_df, positions, updated, crypto=crypto)
     need = SATY_ROW0 + len(rows) + 20
     if int(getattr(ws, "row_count", 0) or 0) < need:
-        ws.resize(rows=need)
+        q(ws.resize, rows=need)
     end = max(need, int(getattr(ws, "row_count", 0) or 0))
     # Clear only as wide as the tab really is: a clear past the grid's last
     # column ("exceeds grid limits") failed the whole write once he deleted
     # the old G:Z block's columns (2026-12-13). We need at least A:D.
     ncol = int(getattr(ws, "col_count", 0) or 0)
     if ncol and ncol < 4:
-        ws.resize(cols=4)
+        q(ws.resize, cols=4)
         ncol = 4
     last = SATY_LAST if not ncol or ncol >= 26 else chr(ord("A") + ncol - 1)
-    ws.batch_clear([f"A{SATY_ROW0}:{last}{end}"])
-    ws.update(values=rows, range_name=f"A{SATY_ROW0}", value_input_option="RAW")
+    q(ws.batch_clear, [f"A{SATY_ROW0}:{last}{end}"])
+    q(ws.update, values=rows, range_name=f"A{SATY_ROW0}", value_input_option="RAW")
     n = sum(1 for r in rows[1:] if r[0] and not str(r[0]).startswith("—"))
     log(f"{tab}: {n} ticker(s) written from row {SATY_ROW0} (A:D)")
     return n
