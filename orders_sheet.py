@@ -2778,7 +2778,15 @@ def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
     if int(getattr(ws, "row_count", 0) or 0) < need:
         ws.resize(rows=need)
     end = max(need, int(getattr(ws, "row_count", 0) or 0))
-    ws.batch_clear([f"A{SATY_ROW0}:{SATY_LAST}{end}"])
+    # Clear only as wide as the tab really is: a clear past the grid's last
+    # column ("exceeds grid limits") failed the whole write once he deleted
+    # the old G:Z block's columns (2026-12-13). We need at least A:D.
+    ncol = int(getattr(ws, "col_count", 0) or 0)
+    if ncol and ncol < 4:
+        ws.resize(cols=4)
+        ncol = 4
+    last = SATY_LAST if not ncol or ncol >= 26 else chr(ord("A") + ncol - 1)
+    ws.batch_clear([f"A{SATY_ROW0}:{last}{end}"])
     ws.update(values=rows, range_name=f"A{SATY_ROW0}", value_input_option="RAW")
     n = sum(1 for r in rows[1:] if r[0] and not str(r[0]).startswith("—"))
     log(f"{tab}: {n} ticker(s) written from row {SATY_ROW0} (A:D)")

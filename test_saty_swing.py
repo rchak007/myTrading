@@ -153,6 +153,32 @@ def test_saty_trades_writes_from_row_52_only():
     assert ws.cleared and all(r.startswith("A52:") for r in ws.cleared)
 
 
+def test_saty_trades_clear_stays_inside_a_narrow_tab():
+    """He deleted the old G:Z columns: clearing A52:Z then failed the write."""
+    import orders_sheet as osh
+
+    class WS:
+        row_count, col_count = 100, 6
+        def __init__(self): self.cleared, self.updates = [], []
+        def batch_clear(self, r): self.cleared += r
+        def update(self, values, range_name, value_input_option): self.updates.append(range_name)
+        def resize(self, rows=None, cols=None):
+            self.row_count = rows or self.row_count
+            self.col_count = cols or self.col_count
+
+    ws = WS()
+    book = type("B", (), {"worksheet": lambda self, n: ws})()
+    sig = pd.DataFrame([_sig3("AAA", "WAIT", "")])
+    osh.write_saty_trades(book, {"AAA"}, sig, None, log=lambda *_: None)
+    assert ws.cleared == ["A52:F120"] or all(r.split(":")[1][0] == "F" for r in ws.cleared), ws.cleared
+    assert ws.updates == ["A52"]
+    ws2 = WS()
+    ws2.col_count = 3
+    book2 = type("B", (), {"worksheet": lambda self, n: ws2})()
+    osh.write_saty_trades(book2, {"AAA"}, sig, None, log=lambda *_: None)
+    assert ws2.col_count == 4 and ws2.cleared[0].split(":")[1][0] == "D"
+
+
 def test_hourly_rollup_matches_tradingview_hours_and_drops_the_live_one():
     from datetime import datetime
     from zoneinfo import ZoneInfo
