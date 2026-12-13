@@ -321,15 +321,15 @@ STEP_RULES = {
     7: "Stacked for 3 bars AND 8-to-48 EMA gap ≥ 3% of ATR",
     8: "Day's range used < 70% of ATR",
     9: "Fewer than 2 trades and 2 losses today",
-    10: "SPY buyers vs sellers - logged only, never blocks",
+    10: "SPY buyers vs sellers - logged only. TTM Squeeze on our side → 4 contracts (never blocks)",
     11: "Wait for SPX to come back to the 8 EMA (±10% ATR) while still past the trigger: enter on the touch, no close needed",
     12: "Skip if 6-9 fail. Cancel if back inside the box, fast cloud flips, or it runs to 61.8% first",
     13: "Nearest $5 SPXW strike, expiring today",
-    14: "1 contract",
+    14: "2 contracts; 4 if the TTM Squeeze is on our side (fired ≤5 bars ago, or 3+ red dots, histogram building our way). Half size halves it",
     15: "Paper buy at the mid",
     16: "Stop: option -50%, or a {bar} close back through prev close",
-    17: "SPX reaches 61.8% → stop moves up to entry",
-    18: "Exit at ±1 ATR, or a {bar} close through the 21 EMA after the trim",
+    17: "SPX reaches 61.8% → sell half; the rest are runners, stop to entry or better",
+    18: "Runner stop only moves up: option keeps 50% of its best gain (70% after 78.6%), SPX back to 38.2% (61.8% after 78.6%), or a {bar} close through the 21 EMA. Sell the rest at ±1 ATR",
     19: "60 min in, not trimmed, not in profit → exit",
     20: "No new entries after 3:00 PM. Anything open is sold at 3:55 ET",
     21: "Each trade's P&L and the running paper total",
@@ -337,6 +337,8 @@ STEP_RULES = {
 }
 TITLE_RULES = {
     "Holding": "Posted when the open trade flips between profit and loss",
+    "Stop raised": "SPX reached 78.6%: the runner stop tightens",
+    "TTM Squeeze": "Squeeze on our side at the trigger → 4 contracts instead of 2",
     "Restarted": "-",
 }
 

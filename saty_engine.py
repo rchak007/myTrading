@@ -23,12 +23,23 @@ THE STEPS (numbers are the user's; each logged step carries its number)
                       19 time stop   20 flat by 3:55
   After the close     21 log   22 done for the day
 
-ONE CONTRACT, SO STEP 17 CANNOT SELL HALF. With a single contract the "trim"
-moves the option stop up to the entry price instead (the trade can no longer
-lose) and the contract stays on as the runner. The playbook's own data
-(p. 44) is that scaling out early cut profit from $36 to $19 a day, so the
-1-lot keeps the upside rather than banking early. With CONTRACTS >= 2 half
-are sold at 61.8% as written.
+SIZE AND RUNNERS (user, 2026-12-12: "by default lets buy 2 contracts ...
+take profit on 1 when target is reached and then leave 1 runner but actively
+move stop loss up ... if squeeze is under good conditions then lets buy 4
+contracts and sell 2 at first target and keep 2 as runners").
+  size     2 contracts; 4 when the TTM Squeeze at the trigger bar is on our
+           side (squeeze_good). VIX / news half size halves it (2->1, 4->2).
+  trim     half sold at 61.8%; the stop on the rest goes to entry at once.
+  runner   the stop then only ever moves UP (a ratchet), three ways, the
+           first one hit closes the runner(s):
+             option trail: lock RUNNER_LOCK of the option's best gain so far
+                           (RUNNER_LOCK_DEEP once SPX reaches 78.6%)
+             SPX ladder:   a touch back to 38.2% after the trim; back to
+                           61.8% once 78.6% has traded
+             21 EMA:       a {bar} close through it (unchanged)
+           and +1 ATR is still the final target: everything left is sold.
+A 1-lot (half size of 2) cannot be halved: at 61.8% its stop goes to entry
+and it becomes the runner, with the same trail.
 
 CONFIRMATION STEPS 6-10 ARE EVALUATED IN THE SAME INSTANT, on the trigger
 bar, so they are logged together (one email, five lines) rather than as five
@@ -40,7 +51,12 @@ from datetime import datetime, time as dtime, timedelta
 
 # ── Tunables. Every one is a number the playbook left as judgement; the
 #    defaults are stated so the log can be argued with. ───────────────────
-CONTRACTS = 1
+CONTRACTS = 2               # default size (2026-12-12; was 1)
+CONTRACTS_SQUEEZE = 4       # when the TTM Squeeze is on our side
+SQUEEZE_FRESH_BARS = 5      # "fired" counts if the release was <= 5 bars ago
+SQUEEZE_MIN_DOTS = 3        # "on" counts from the 3rd red dot
+RUNNER_LOCK = 0.50          # after the trim, keep >= 50% of the option's peak gain
+RUNNER_LOCK_DEEP = 0.70     # ... 70% once SPX has reached 78.6%
 OPTION_STOP = 0.50          # -50% on the option (p. 42)
 PULLBACK_TOL_ATR = 0.10     # bar low within 0.10 x daily ATR of the 8 EMA
 FAN_MIN_ATR = 0.03          # 8-48 EMA gap (Pro ribbon) >= 3% of daily ATR = "fanned"
@@ -81,6 +97,34 @@ def _m(x) -> str:
 
 def _f(x, nd=2) -> str:
     return f"{x:,.{nd}f}"
+
+
+def squeeze_good(ttm: dict | None, side: str) -> tuple[bool, str]:
+    """Is the TTM Squeeze on the trade's side at the trigger bar? -> 4 lots.
+
+    Good = histogram on our side of zero AND building (aqua for a CALL, pink
+    for a PUT), and either
+      * FIRED in the last SQUEEZE_FRESH_BARS bars (the 5-8 bar break is young), or
+      * still ON with SQUEEZE_MIN_DOTS+ red dots (the comment's entry rule:
+        third red dot, histogram pointing the way).
+    """
+    if not ttm:
+        return False, "no TTM Squeeze read"
+    want = "BULL" if side == "CALL" else "BEAR"
+    build = "aqua" if side == "CALL" else "pink"
+    if ttm["side"] != want or ttm["color"] != build:
+        return False, (f"momentum {ttm['momentum']} - not building our way")
+    if ttm["state"] == "FIRED" and (ttm.get("fired_ago") or 99) <= SQUEEZE_FRESH_BARS:
+        return True, (f"squeeze FIRED {ttm['fired_ago']} bar(s) ago after "
+                      f"{ttm['was']} red dots, momentum {ttm['momentum']}")
+    if ttm["state"] == "ON" and ttm["dots"] >= SQUEEZE_MIN_DOTS:
+        return True, (f"squeeze ON, {ttm['dots']} red dots, momentum "
+                      f"{ttm['momentum']}")
+    if ttm["state"] == "FIRED":
+        return False, f"squeeze fired {ttm['fired_ago']} bars ago - break is old"
+    if ttm["state"] == "ON":
+        return False, f"squeeze ON but only {ttm['dots']} red dot(s)"
+    return False, "no squeeze"
 
 
 class Engine:
@@ -396,13 +440,17 @@ class Engine:
         # TTM Squeeze on this bot's own bars, LOGGED ONLY (2026-12-12: "For
         # Saty bot, we can calculate but i will later tell how to use ... just
         # mention what is the status of TTM Squeeze at the Trigger").
+        sq_good, sq_why = squeeze_good(bar.get("ttm"), side)
         if "ttm" in bar:
             import ttm_squeeze
-            self.step(10, now, "(logged only) "
-                      + ttm_squeeze.text(bar.get("ttm"), self.bar),
+            self.step(10, now, "(sizes only, never blocks) "
+                      + ttm_squeeze.text(bar.get("ttm"), self.bar)
+                      + (f" -> GOOD for us: {CONTRACTS_SQUEEZE} contracts"
+                         if sq_good else f" -> {CONTRACTS} contracts ({sq_why})"),
                       title="TTM Squeeze")
         if ok:
             s["phase"], s["side"], s["last_skip"] = "ARMED", side, None
+            s["armed_sq"] = [sq_good, sq_why]
             ema8 = s["armed_ema8"] = rib["ema8"]
             self.step(11, now,
                       f"SETUP OK - not in yet. Waiting for the pullback: SPX "
@@ -494,13 +542,21 @@ class Engine:
                   f"Strike: SPXW {strike}{side[0]} 0DTE (nearest $5 to SPX "
                   f"{_f(spx)}; next level {_f(nxt)}). {q.get('symbol', '')} "
                   f"bid {_f(q['bid'])} / ask {_f(q['ask'])} / mid {_f(q['mid'])}.")
-        n = CONTRACTS
+        sq_good, sq_why = (s.pop("armed_sq", None) or [False, "no squeeze read"])
+        n = CONTRACTS_SQUEEZE if sq_good else CONTRACTS
+        why_n = (f"TTM Squeeze on our side ({sq_why})" if sq_good
+                 else "default size")
+        if s["half_size"]:
+            n = max(1, n // 2)
+            why_n += "; VIX/news HALF size"
         risk = q["mid"] * OPTION_STOP * 100 * n
+        trim_n = n // 2
         self.step(14, now,
-                  f"Size: {n} contract(s) at ${_f(q['mid'] * 100 * n, 0)} premium; "
-                  f"-50% stop risks ${_f(risk, 0)}."
-                  + (" VIX/news says HALF size - can't halve 1 contract; noted."
-                     if s["half_size"] and n == 1 else ""))
+                  f"Size: {n} contract(s) ({why_n}) at ${_f(q['mid'] * 100 * n, 0)} "
+                  f"premium; -50% stop risks ${_f(risk, 0)}. Plan: "
+                  + (f"sell {trim_n} at 61.8%, {n - trim_n} runner(s) on a rising stop."
+                     if trim_n else "1 contract - stop to entry at 61.8%, then it runs "
+                     "on a rising stop."))
         entry = round(q["mid"], 2)
         self.step(15, now, f"PAPER BUY {n} x {q.get('symbol') or f'SPXW {strike}{side[0]}'} "
                   f"at the mid ${_f(entry)} (no real order sent).")
@@ -516,7 +572,9 @@ class Engine:
             "contracts": n, "entry": entry, "entry_at": _t(now),
             "spx_entry": spx, "stop_opt": stop_opt, "trimmed": False,
             "trim_px": None, "exit": None, "exit_at": None, "why": None,
-            "pnl": None, "last_mid": entry,
+            "pnl": None, "last_mid": entry, "squeeze": bool(sq_good),
+            "peak": entry, "spx_stop": None, "spx_stop_name": None,
+            "deep": False,
         })
         s["open"] = len(s["trades"]) - 1
         s["phase"] = "IN_TRADE"
@@ -572,33 +630,76 @@ class Engine:
         q = quote(side, tr["strike"])
         if q and q.get("mid"):
             tr["last_mid"] = q["mid"]
+            if tr["trimmed"]:
+                self._trail(q["mid"])
             if q["mid"] <= tr["stop_opt"]:
-                why = ("option back to entry after the trim (breakeven stop)"
-                       if tr["trimmed"] else "option hit the -50% stop")
+                if not tr["trimmed"]:
+                    why = "option hit the -50% stop"
+                elif tr["stop_opt"] > tr["entry"] + 0.005:
+                    why = (f"runner trailing stop: option fell to ${_f(tr['stop_opt'])}, "
+                           f"which locks {tr.get('lock', RUNNER_LOCK):.0%} of its best "
+                           f"gain (peak ${_f(tr['peak'])})")
+                else:
+                    why = "option back to entry after the trim (breakeven stop)"
                 self._exit(now, quote, 16, f"STOPPED: {why}.", q=q)
                 return
+        if (tr["trimmed"] and tr.get("spx_stop") is not None
+                and not self.past(spx, tr["spx_stop"], side)):
+            self._exit(now, quote, 18, f"RUNNER STOP: SPX {_f(spx)} came back to "
+                       f"{tr['spx_stop_name']} {_f(tr['spx_stop'])}.", q=q)
+            return
         if not tr["trimmed"] and self.reached(spx, self.lv("mid", side), side):
             self._trim(now, spx, q)
+        if (tr["trimmed"] and not tr.get("deep")
+                and self.reached(spx, self.lv("786", side), side)):
+            tr["deep"] = True
+            tr["lock"] = RUNNER_LOCK_DEEP
+            tr["spx_stop"], tr["spx_stop_name"] = self.lv("mid", side), "61.8%"
+            self._trail(tr["last_mid"])
+            self.step(16, now, f"STOP RAISED: SPX {_f(spx)} reached 78.6% "
+                      f"({_f(self.lv('786', side))}). Runner stop now SPX back to 61.8% "
+                      f"({_f(self.lv('mid', side))}), and the option trail keeps "
+                      f"{RUNNER_LOCK_DEEP:.0%} of the best gain: stop "
+                      f"${_f(tr['stop_opt'])} (peak ${_f(tr['peak'])}).",
+                      title="Stop raised")
         if self.reached(spx, self.lv("full", side), side):
             self._exit(now, quote, 18, f"RUNNER EXIT: SPX {_f(spx)} reached +1 ATR "
                        f"{_f(self.lv('full', side))}.", q=q)
 
+    def _trail(self, mid):
+        """Ratchet the runner's option stop: never down, never below entry."""
+        tr = self._trade()
+        tr["peak"] = max(tr.get("peak") or tr["entry"], mid)
+        lock = tr.get("lock", RUNNER_LOCK)
+        trail = round(tr["entry"] + lock * (tr["peak"] - tr["entry"]), 2)
+        tr["stop_opt"] = max(tr["stop_opt"], tr["entry"], trail)
+
     def _trim(self, now, spx, q):
         tr = self._trade()
+        side = tr["side"]
         tr["trimmed"] = True
         mid = q["mid"] if q and q.get("mid") else tr["last_mid"]
+        tr["lock"] = RUNNER_LOCK
+        tr["spx_stop"], tr["spx_stop_name"] = self.lv("gg", side), "38.2% (Golden Gate)"
+        tr["stop_opt"] = max(tr["stop_opt"], tr["entry"])
+        self._trail(mid)
+        plan = (f"Runner stop from here only moves UP: option trail "
+                f"${_f(tr['stop_opt'])} (keeps {RUNNER_LOCK:.0%} of the best gain, "
+                f"never below entry ${_f(tr['entry'])}), SPX back to 38.2% "
+                f"{_f(tr['spx_stop'])}, or a {self.bar} close through the 21 EMA. "
+                f"At 78.6% it tightens; +1 ATR {_f(self.lv('full', side))} sells the rest.")
         if tr["contracts"] >= 2:
             half = tr["contracts"] // 2
             tr["trim_px"], tr["trim_n"] = mid, half
-            self.step(17, now, f"TRIM: SPX {_f(spx)} hit 61.8%. Paper-sold {half} "
-                      f"at ${_f(mid)}; stop on the rest moved to entry.")
+            self.step(17, now, f"TRIM: SPX {_f(spx)} hit 61.8%. Paper-sold {half} of "
+                      f"{tr['contracts']} at ${_f(mid)} ({(mid / tr['entry'] - 1):+.0%}, "
+                      f"{_m((mid - tr['entry']) * 100 * half)} banked). "
+                      f"{tr['contracts'] - half} runner(s) left. " + plan)
         else:
             self.step(17, now,
                       f"61.8% HIT: SPX {_f(spx)}, option ${_f(mid)} "
                       f"({(mid / tr['entry'] - 1):+.0%}). 1 contract can't be halved, "
-                      f"so the stop moves up to entry ${_f(tr['entry'])}: this "
-                      f"trade can no longer lose. Running toward +1 ATR.")
-        tr["stop_opt"] = max(tr["stop_opt"], tr["entry"])
+                      f"so it becomes the runner. " + plan)
 
     def _manage_bar(self, now, bar, rib, quote):
         s = self.s
@@ -627,6 +728,8 @@ class Engine:
     def lean(self, tr: dict) -> str:
         mid = tr.get("last_mid") or tr["entry"]
         if tr["trimmed"]:
+            if tr["stop_opt"] > tr["entry"] + 0.005:
+                return f"PROFIT (locked: runner stop ${_f(tr['stop_opt'])})"
             return "PROFIT (locked: stop is at entry)"
         return "PROFIT" if mid > tr["entry"] else ("LOSS" if mid < tr["entry"] else "FLAT")
 
@@ -670,7 +773,11 @@ class Engine:
                                  f"the same day (playbook p. 19).")
         else:
             lines.append(f"      {_f(to_full, 1)} pts to +1 ATR ({_f(self.lv('full', side))}); "
-                         f"runner exits on a {self.bar} close through the 21 EMA "
+                         f"runner stops: option ${_f(tr['stop_opt'])} (peak "
+                         f"${_f(tr.get('peak') or mid)}), SPX back to "
+                         f"{tr.get('spx_stop_name') or '?'} "
+                         f"{_f(tr['spx_stop']) if tr.get('spx_stop') else ''}, or a "
+                         f"{self.bar} close through the 21 EMA "
                          f"({_f(rib['ema21']) if rib else '?'}).")
         self.step(16, now, "\n".join(lines), title="Holding")
 

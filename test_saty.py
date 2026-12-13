@@ -147,14 +147,16 @@ def test_call_day_runs_every_step_in_order():
     t = e.s["trades"][0]
     assert t["strike"] == 7330 and t["entry"] == 15.0
     assert {13, 14, 15, 16} <= set(nums(e))
-    # 61.8% touched: 1 contract -> stop to entry, keep running.
+    # 61.8% touched: 2 contracts -> sell 1, runner stop locks half the gain.
+    assert t["contracts"] == 2
     opt.mid = 37.0
     e.on_tick(at(11, 0), MID + 0.5, opt)
-    assert t["trimmed"] and t["stop_opt"] == 15.0
+    assert t["trimmed"] and t["trim_n"] == 1 and t["trim_px"] == 37.0
+    assert t["stop_opt"] == 26.0                      # 15 + 50% of (37 - 15)
     # +1 ATR -> runner exit.
     opt.mid = 62.0
     e.on_tick(at(12, 0), FULL + 1, opt)
-    assert t["exit"] == 62.0 and t["pnl"] == (62 - 15) * 100
+    assert t["exit"] == 62.0 and t["pnl"] == (37 - 15) * 100 + (62 - 15) * 100
     assert e.s["phase"] == "WAIT"
     e.on_tick(at(15, 55, 5), 7420.0)
     e.on_tick(at(16, 0, 5), 7420.0)
@@ -180,7 +182,7 @@ def test_holding_line_only_when_lean_flips():
     e.on_bar(at(10, 10, 20), bar(10, 10, 7332, 7345, 7331, 7342), rib(7342), None, opt)
     assert len(holds()) == 1
     h = holds()[0]["text"]
-    assert "Leaning PROFIT" in h and "+$300" in h and "61.8%" in h
+    assert "Leaning PROFIT" in h and "+$600" in h and "61.8%" in h
     assert "Golden Gate" not in h          # 7342 hasn't crossed GG 7346.96 yet
     # Still profit 10 minutes later: no new line, so no extra email.
     e.on_bar(at(10, 20, 20), bar(10, 20, 7342, 7350, 7338, 7348), rib(7348), None, opt)
@@ -208,7 +210,7 @@ def test_day_log_carries_running_total():
     e.on_tick(at(15, 55, 5), 7380.0, opt)
     e.on_tick(at(16, 0, 5), 7380.0, opt)
     log = [x for x in e.s["steps"] if x["n"] == 21][-1]["text"]
-    assert "RUNNING PAPER TOTAL: 5 trade(s), 4 win(s), P&L +$3,700" in log, log
+    assert "RUNNING PAPER TOTAL: 5 trade(s), 4 win(s), P&L +$6,200" in log, log
 
 
 def test_failed_confirmation_is_logged_once_not_every_bar():
@@ -499,10 +501,10 @@ def test_manual_put_is_tracked_and_reported_at_the_close():
     assert e.s["phase"] == "IN_TRADE"
     opt.mid = 26.0
     e.on_tick(at(15, 55, 5), 7215.0, opt)          # flat at 3:55
-    assert tr["exit"] == 26.0 and tr["pnl"] == 600.0
+    assert tr["exit"] == 26.0 and tr["pnl"] == 1200.0
     e.on_tick(at(16, 0, 5), 7215.0)
     log = next(s["text"] for s in e.s["steps"] if s["n"] == 21)
-    assert "MANUAL PUT 7230 x1: invested $2,000" in log and "+$600" in log
+    assert "MANUAL PUT 7230 x2: invested $4,000" in log and "+$1,200" in log
 
 
 def test_manual_call_below_prev_close_turns_off_that_stop():
@@ -630,6 +632,106 @@ def test_ops_pick_one_or_both_bots():
     assert re.search(p10, f"py {bot}") and re.search(p10, f"py {bot} --bar 10")
     assert not re.search(p10, f"py {bot} --bar 3") and re.search(p3, f"py {bot} --bar 3")
 
+
+
+# ── sizing and runners (2026-12-12) ────────────────────────────────────
+SQ_GOOD = {"state": "FIRED", "side": "BULL", "color": "aqua",
+           "momentum": "bull, building", "fired_ago": 2, "was": 6, "dots": 0,
+           "osc": 3.0, "on": False}
+
+
+def _trade_with(ttm, vix=21.67, entry=15.0):
+    e = fresh(vix=vix)
+    opt = FakeOption(entry)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    b = bar(9, 50, 7315, 7335, 7312, 7333)
+    b["ttm"] = ttm
+    e.on_bar(at(9, 50, 20), b, rib(7333), None, opt)
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7334, 7336, 7329, 7332),
+             rib(7332, ema8=7330), None, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    return e, opt, e.s["trades"][0]
+
+
+def test_default_is_two_contracts():
+    e, opt, t = _trade_with(None)
+    assert t["contracts"] == 2 and not t["squeeze"]
+
+
+def test_good_squeeze_buys_four_and_trims_two():
+    e, opt, t = _trade_with(SQ_GOOD)
+    assert t["contracts"] == 4 and t["squeeze"]
+    sq = [x for x in e.s["steps"] if x.get("title") == "TTM Squeeze"][0]["text"]
+    assert "GOOD for us: 4 contracts" in sq
+    opt.mid = 30.0
+    e.on_tick(at(11, 0), MID + 0.5, opt)
+    assert t["trim_n"] == 2
+
+
+def test_squeeze_against_us_or_old_is_two():
+    import saty_engine as se
+    against = dict(SQ_GOOD, side="BEAR", color="pink", momentum="bear, building")
+    assert not se.squeeze_good(against, "CALL")[0]
+    old = dict(SQ_GOOD, fired_ago=7)
+    assert not se.squeeze_good(old, "CALL")[0]
+    fading = dict(SQ_GOOD, color="dark aqua", momentum="bull, fading")
+    assert not se.squeeze_good(fading, "CALL")[0]
+    on3 = dict(SQ_GOOD, state="ON", dots=3, fired_ago=None)
+    assert se.squeeze_good(on3, "CALL")[0]
+    on2 = dict(on3, dots=2)
+    assert not se.squeeze_good(on2, "CALL")[0]
+    put = dict(SQ_GOOD, side="BEAR", color="pink", momentum="bear, building")
+    assert se.squeeze_good(put, "PUT")[0]
+
+
+def test_half_size_halves_both_sizes():
+    e, opt, t = _trade_with(SQ_GOOD, vix=30)
+    assert t["contracts"] == 2
+    e, opt, t = _trade_with(None, vix=30)
+    assert t["contracts"] == 1
+
+
+def test_runner_stop_ratchets_up_and_never_down():
+    e, opt, t = _trade_with(None)
+    opt.mid = 37.0
+    e.on_tick(at(11, 0), MID + 0.5, opt)
+    assert t["stop_opt"] == 26.0
+    opt.mid = 45.0                                   # new peak -> stop 30
+    e.on_tick(at(11, 5), MID + 5, opt)
+    assert t["stop_opt"] == 30.0 and t["exit"] is None
+    opt.mid = 40.0                                   # dips: stop stays 30
+    e.on_tick(at(11, 10), MID + 3, opt)
+    assert t["stop_opt"] == 30.0 and t["exit"] is None
+    opt.mid = 29.5                                   # through it -> out
+    e.on_tick(at(11, 15), MID + 1, opt)
+    assert t["exit"] == 29.5
+    assert t["pnl"] == (37 - 15) * 100 + (29.5 - 15) * 100
+    assert "runner trailing stop" in t["why"]
+
+
+def test_spx_back_to_golden_gate_stops_the_runner():
+    e, opt, t = _trade_with(None)
+    opt.mid = 37.0
+    e.on_tick(at(11, 0), MID + 0.5, opt)
+    gg = LV["levels"]["gg"][0]
+    opt.mid = 30.0                                   # above the 26 trail
+    e.on_tick(at(11, 5), gg - 0.1, opt)
+    assert t["exit"] == 30.0 and "38.2%" in t["why"]
+
+
+def test_78_6_raises_the_stop():
+    e, opt, t = _trade_with(None)
+    opt.mid = 37.0
+    e.on_tick(at(11, 0), MID + 0.5, opt)
+    lv786 = LV["levels"]["786"][0]
+    opt.mid = 50.0
+    e.on_tick(at(11, 20), lv786 + 0.5, opt)
+    assert t["deep"] and t["spx_stop"] == MID
+    assert t["stop_opt"] == round(15 + 0.70 * (50 - 15), 2)
+    assert any(x.get("title") == "Stop raised" for x in e.s["steps"])
+    opt.mid = 45.0
+    e.on_tick(at(11, 25), MID - 0.1, opt)             # back to 61.8% -> out
+    assert t["exit"] == 45.0 and "61.8%" in t["why"]
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
