@@ -67,8 +67,12 @@ LAST_NEW_ENTRY = dtime(15, 0)   # after 3 PM only ~2 in 10 finish (p. 19)
 FLAT_AT = dtime(15, 55)
 SESSION_END = dtime(16, 0)
 TIME_STOP_MIN = 60          # not working in 60 minutes -> out
-MAX_TRADES = 2
-MAX_LOSSES = 2
+# Playbook p. 42/47: 2 trades or 2 losses ends the day. OFF while paper
+# trading (user, 2026-12-14: "remove the 2 loss stop trading rule") so the
+# bot logs every setup. Put back (2 / 2) before any live trading - see
+# SATY-OPEN-ITEMS.md. None = no limit.
+MAX_TRADES = None
+MAX_LOSSES = None
 STRIKE_STEP = 5             # "nearest $5 strike"
 # EMAIL ONLY WHEN A STEP HAPPENS. User, 2026-12-07: "why would you send 40
 # email?? ... just send when you add next steps". So no timed status lines:
@@ -171,8 +175,8 @@ class Engine:
         return sum(1 for t in self.s["trades"] if (t.get("pnl") or 0) < 0)
 
     def done_trading(self) -> bool:
-        return (len(self.s["trades"]) >= MAX_TRADES
-                or self.losses() >= MAX_LOSSES)
+        return ((MAX_TRADES is not None and len(self.s["trades"]) >= MAX_TRADES)
+                or (MAX_LOSSES is not None and self.losses() >= MAX_LOSSES))
 
     def atr_used(self) -> float:
         hi, lo, atr = self.s["day_high"], self.s["day_low"], self.s["atr"]
@@ -418,7 +422,8 @@ class Engine:
              f"{'OK' if used_ok else 'TOO LATE, range spent'}."),
             (9, rules_ok,
              f"Risk rules: {len(s['trades'])} trade(s), {self.losses()} loss(es) "
-             f"today (max {MAX_TRADES}/{MAX_LOSSES}) -> {'OK' if rules_ok else 'STOP'}."),
+             f"today (max {MAX_TRADES or 'no limit'}/{MAX_LOSSES or 'no limit'}) -> "
+             f"{'OK' if rules_ok else 'STOP'}."),
         ]
         ok = all(p for _, p, _ in checks)
         key = f"{side}:{','.join(str(n) for n, p, _ in checks if not p)}"

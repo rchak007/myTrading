@@ -250,8 +250,7 @@ def test_option_stop_minus_50():
     assert e.s["steps"][-1]["n"] == 16
 
 
-def test_two_losses_end_the_day():
-    e = fresh()
+def _two_losing_trades(e):
     opt = FakeOption(14.0)
     e.on_tick(at(9, 45, 5), 7310.0)
     for h, m in ((9, 50), (10, 50)):
@@ -266,8 +265,26 @@ def test_two_losses_end_the_day():
         # back inside the box so the next trigger can fire
         e.on_bar(at(h, m2 + 10, 20), bar(h, m2 + 10, 7320, 7322, 7300, 7310),
                  rib(7310), None, opt)
-    assert e.s["phase"] == "NO_MORE"
-    assert any(s["n"] == 22 and "NO MORE" in s["text"] for s in e.s["steps"])
+
+
+def test_two_losses_end_the_day_when_the_live_limit_is_on():
+    import saty_engine as se
+    saved = se.MAX_TRADES, se.MAX_LOSSES
+    se.MAX_TRADES, se.MAX_LOSSES = 2, 2
+    try:
+        e = fresh()
+        _two_losing_trades(e)
+        assert e.s["phase"] == "NO_MORE"
+        assert any(s["n"] == 22 and "NO MORE" in s["text"] for s in e.s["steps"])
+    finally:
+        se.MAX_TRADES, se.MAX_LOSSES = saved
+
+
+def test_paper_bot_keeps_trading_after_two_losses():
+    e = fresh()
+    _two_losing_trades(e)
+    assert len(e.s["trades"]) == 2
+    assert e.s["phase"] != "NO_MORE"
 
 
 def test_runaway_without_pullback_is_cancelled_not_chased():

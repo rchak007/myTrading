@@ -320,7 +320,7 @@ STEP_RULES = {
     6: "CALL: close ≥ 8 ≥ 21 ≥ 48 EMA. PUT: close ≤ 8 ≤ 21 ≤ 48 EMA (Pro ribbon)",
     7: "Stacked for 3 bars AND 8-to-48 EMA gap ≥ 3% of ATR",
     8: "Day's range used < 70% of ATR",
-    9: "Fewer than 2 trades and 2 losses today",
+    9: "Trade/loss limit per day (OFF while paper trading; live = 2 trades / 2 losses)",
     10: "SPY buyers vs sellers - logged only. TTM Squeeze on our side → 4 contracts (never blocks)",
     11: "Wait for SPX to come back to the 8 EMA (±10% ATR) while still past the trigger: enter on the touch, no close needed",
     12: "Skip if 6-9 fail. Cancel if back inside the box, fast cloud flips, or it runs to 61.8% first",
@@ -333,7 +333,7 @@ STEP_RULES = {
     19: "60 min in, not trimmed, not in profit → exit",
     20: "No new entries after 3:00 PM. Anything open is sold at 3:55 ET",
     21: "Each trade's P&L and the running paper total",
-    22: "Session over (also after 2 trades or 2 losses)",
+    22: "Session over",
 }
 TITLE_RULES = {
     "Holding": "Posted when the open trade flips between profit and loss",
