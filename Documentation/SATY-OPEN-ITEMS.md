@@ -257,6 +257,17 @@ bot's "overnight" high/low is really the pre-market. ES trades ~6 PM-5 PM.
   the SPY numbers).
 - If ES works: switch the Context step to ES. If not: label it
   "pre-market" and accept the gap.
+- **Result 2026-12-15 (Pi 1): ES WORKS.** `/ES` price history (5-min,
+  extended) covers every hour 18:00 → 09:30 ET; SPY covers only 16-19 and
+  07-09. `/ES`, `/ESZ26`, `/ESH27` return the same history (the continuous,
+  already-rolled March contract: basis +70.92 over SPX at the 12/14 close);
+  `/ESZ2026` is empty; quote works for `/ESZ26` and `/ESH27`, not `/ES`.
+  12/15 overnight in SPX points: ES high 7,055.08 / low 6,987.83 vs SPY
+  7,054.08 / 6,974.12 (high agrees; the SPY low likely came 16:00-18:00 on
+  12/14, before the ES window). **Next:** Context step reads `/ES`
+  18:00 → 09:30, minus the 4 PM basis; SPY stays as fallback. Open
+  question: Saty's "overnight" may be SPY ETH on TradingView (4 AM-8 PM),
+  not ES — ask or check his chart.
 
 ### 💡 PLAN — shadow context at every trigger (raised 2026-12-15) — AFTER the ES check
 Turn the log-only context into rules that are **written, not enforced**:
