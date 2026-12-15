@@ -114,6 +114,23 @@ def resample(daily, mode: str = "day", asof=None):
     return out
 
 
+def drop_phantom_bars(daily):
+    """Schwab's $SPX daily history can hold a fake weekend bar (seen: Sunday
+    2026-12-06, high = low = close = Friday's close). Its true range is 0, which
+    pulled the Day ATR down from 128.95 (TradingView/thinkorswim) to 122.51.
+    Drop weekend-dated bars and zero-range bars; a real SPX session never has
+    high == low."""
+    out = []
+    for b in daily:
+        t = b.get("t")
+        if t is not None and hasattr(t, "weekday") and t.weekday() >= 5:
+            continue
+        if float(b["high"]) == float(b["low"]):
+            continue
+        out.append(b)
+    return out
+
+
 def atr_levels(daily, length: int = 14, mode: str = "day",
                asof=None) -> dict | None:
     """Saty ATR Levels from daily bars, in any Trading Type.
@@ -125,6 +142,7 @@ def atr_levels(daily, length: int = 14, mode: str = "day",
     Returns {"prev_close", "atr", "mode", "levels": {name: (up, down)}} or
     None if there is not enough history (Long-term needs 15 years).
     """
+    daily = drop_phantom_bars(daily)
     if mode != "day":
         daily = resample(daily, mode, asof)
     if len(daily) < length + 1:

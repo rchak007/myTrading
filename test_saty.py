@@ -688,7 +688,9 @@ def test_modes_roll_daily_bars_up_and_drop_the_running_period():
     assert m[-1]["high"] == max(b["high"] for b in daily
                                 if (b["t"].year, b["t"].month) == (2027, 2))
     lv = sl.atr_levels(daily, mode="swing", asof=asof)
-    assert lv["mode"] == "swing" and lv["prev_close"] == m[-1]["close"]
+    # atr_levels drops weekend bars first (this fake data has every calendar day)
+    m_wd = sl.resample(sl.drop_phantom_bars(daily), "swing", asof)
+    assert lv["mode"] == "swing" and lv["prev_close"] == m_wd[-1]["close"]
     assert lv["atr"] > sl.atr_levels(daily, mode="multiday", asof=asof)["atr"]
     # Day mode is untouched: same answer with or without the new arguments
     assert sl.atr_levels(daily[:-1]) == {**sl.atr_levels(daily[:-1], mode="day")}
@@ -873,9 +875,27 @@ def test_78_6_raises_the_stop():
     e.on_tick(at(11, 25), MID - 0.1, opt)             # back to 61.8% -> out
     assert t["exit"] == 45.0 and "61.8%" in t["why"]
 
+def test_schwab_fake_sunday_bar_is_dropped_from_the_atr():
+    # 2026-12-14: Schwab sent Sunday 12/6 as high = low = close = Friday's
+    # close; its 0 true range pulled the Day ATR from 128.95 to 122.51.
+    from datetime import datetime, timedelta
+    import saty_levels as sl
+    t0 = datetime(2026, 11, 2)                       # a Monday
+    bars, d = [], t0
+    while len(bars) < 20:
+        if d.weekday() < 5:
+            bars.append({"t": d, "high": 105.0, "low": 95.0, "close": 100.0})
+        d += timedelta(days=1)
+    fake = {"t": datetime(2026, 11, 15), "high": 100.0, "low": 100.0, "close": 100.0}
+    assert fake["t"].weekday() == 6
+    with_fake = sorted(bars + [fake], key=lambda b: b["t"])
+    assert sl.atr_levels(with_fake)["atr"] == sl.atr_levels(bars)["atr"] == 10.0
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
         fn()
         print(f"  ok  {fn.__name__}")
     print(f"\n{len(fns)} passed")
+

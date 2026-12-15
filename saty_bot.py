@@ -186,6 +186,8 @@ class Market:
                             "volume": float(c.get("volume") or 0)})
             if minutes and fetch != minutes:
                 out = rollup(out, minutes, now_et())
+            if not minutes:                  # Schwab's fake weekend daily bar
+                out = sl.drop_phantom_bars(out)
             return out
         except Exception as e:                           # noqa: BLE001
             log(f"price_history {symbol} failed: {type(e).__name__}: {e}")

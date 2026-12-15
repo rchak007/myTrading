@@ -221,7 +221,11 @@ Holding lines. 12/14 replay on Yahoo 1-min data: exit 10:09 ET ≈ SPX 7110
 instead of 10:14 ≈ 7104. Not built yet: H21 / Multiday trigger context, #2
 short-leash timer, #3 PO-extreme entry, #5 scale at resistance, Phase C/E.
 
-### 🐞 OPEN — SPX bot's DAY ATR is ~5% low vs TradingView (found 2026-12-14) — user to run the check on Pi 1
+### ✅ FIXED 2026-12-15 — SPX bot's DAY ATR was ~5% low vs TradingView (found 2026-12-14)
+
+**Cause (saty_atr_check.py on Pi 1):** Schwab's $SPX daily history held a fake bar for **Sunday 2026-12-06** (high = low = close = Friday's close, true range 0). Inside the 14-bar ATR it pulled 128.95 down to 122.51 — reproduced exactly. Yahoo, TradingView and thinkorswim have no such bar; every real bar matched Yahoo to the cent. **Fix:** `saty_levels.drop_phantom_bars` (weekend-dated or high == low bars) runs in `atr_levels` and on every daily fetch in `Market.candles`, so the prior-day high/low and VIX daily are clean too. Test: `test_schwab_fake_sunday_bar_is_dropped_from_the_atr`. Saty's Discord mentioned a "Sunday issue" around then — likely the same thing on the data side.
+
+Original notes:
 On 2026-12-14 the bot's levels used ATR **122.51** (trigger 7,095.08, 61.8%
 7,141.88, +1 ATR 7,188.68). TradingView showed **128.95** (trigger 7,096.60,
 61.8% 7,145.86, +1 ATR 7,195.12), and Yahoo daily bars give exactly 128.95 with
