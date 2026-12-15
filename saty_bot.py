@@ -43,7 +43,7 @@ THE TIMING
     * the bars are refetched ~20 s after each bar boundary (10 or 3 min)
       and only CLOSED bars are fed to the engine
     * every 30 s: an SPX quote (and the option quote while a trade is open)
-      drives the -50% stop, the 61.8% trim, the +1 ATR exit and 3:55 flat
+      drives the stops, the 61.8% trim, the +1 ATR exit and 3:55 flat
 """
 from __future__ import annotations
 
@@ -327,7 +327,7 @@ STEP_RULES = {
     13: "Nearest $5 SPXW strike, expiring today",
     14: "2 contracts; 4 if the TTM Squeeze is on our side (fired ≤5 bars ago, or 3+ red dots, histogram building our way). Half size halves it",
     15: "Paper buy at the mid",
-    16: "Stop: option -50%, or a {bar} close back through prev close",
+    16: "Technical stop: a {bar} close through the 48 EMA (or back through prev close). No option -% stop",
     17: "SPX reaches 61.8% → sell half; the rest are runners, stop to entry or better",
     18: "Runner stop only moves up: option keeps 50% of its best gain (70% after 78.6%), SPX back to 38.2% (61.8% after 78.6%), or a {bar} close through the 21 EMA. Sell the rest at ±1 ATR",
     19: "60 min in, not trimmed, not in profit → exit",

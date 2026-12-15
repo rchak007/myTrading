@@ -100,7 +100,7 @@ Past ±61.8 = stretched; near 0 = at the pivot. Good for "am I chasing?".
 | 9 | Risk rules: max 2 trades, stop after 2 losses | OFF while paper trading (2026-12-14); put back before live — SATY-OPEN-ITEMS.md |
 | 10 | SPY volume agrees | logged only |
 | 11 | **Pullback** to the 8 EMA, still past the trigger | ✓ enters on the live **touch** (±10% ATR) — no close needed (changed 2026-12-10) |
-| 12 | Stop: option −50% OR a close back through the anchor | ✓ |
+| 12 | Stop: option −50% OR a close back through the anchor | **changed 2026-12-15:** technical stop — a bar close through the 48 EMA (or back through prev close); no option −% stop (Discord answer, Saty to confirm) |
 | — | No new entries after 15:00 ET (12:00 PT) | ✓ |
 | — | Strike: nearest ATM, today's expiry | ✓ |
 | 10b | TTM Squeeze at the trigger | **sizes only**: on our side → 4 contracts, else 2 (2026-12-12) |
@@ -545,7 +545,7 @@ Neither is something our bots can see today (no leaderboard or GEX feed).
 | | Our bot | His EOD style |
 |---|---|---|
 | Time | Opens early, no new entries late, flat by 3:55 ET | Last hour only |
-| Stop | −50% on the option + chart stop | None — risk is controlled by SIZE |
+| Stop | technical: close through the 48 EMA (was −50% until 2026-12-15) | None — risk is controlled by SIZE |
 | Exits | Half at 61.8%, runner on a rising stop | Bracket: half at +100%, then +200% and a runner |
 | Premium | Normal | Cheap, near expiry |
 

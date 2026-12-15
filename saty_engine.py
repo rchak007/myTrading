@@ -57,7 +57,14 @@ SQUEEZE_FRESH_BARS = 5      # "fired" counts if the release was <= 5 bars ago
 SQUEEZE_MIN_DOTS = 3        # "on" counts from the 3rd red dot
 RUNNER_LOCK = 0.50          # after the trim, keep >= 50% of the option's peak gain
 RUNNER_LOCK_DEEP = 0.70     # ... 70% once SPX has reached 78.6%
-OPTION_STOP = 0.50          # -50% on the option (p. 42)
+# STOP. Playbook p. 42 says -50% on the option. User, 2026-12-15: use a
+# TECHNICAL stop instead (Discord: Saty stops on a clear reversal through
+# the 48 EMA; still to confirm with him). So before the trim the trade's
+# stops are a bar CLOSE through the 48 EMA (or through prev close, if that
+# comes first), the time stop and 3:55 flat. None = no option-% stop.
+OPTION_STOP = None
+TECH_STOP_EMA = "ema48"
+MANUAL_OPTION_STOP = 0.50   # manual trade with no technical stop in force
 PULLBACK_TOL_ATR = 0.10     # bar low within 0.10 x daily ATR of the 8 EMA
 FAN_MIN_ATR = 0.03          # 8-48 EMA gap (Pro ribbon) >= 3% of daily ATR = "fanned"
 ATR_USED_MAX = 0.70         # skip new entries past 70% of ATR (p. 16)
@@ -269,6 +276,8 @@ class Engine:
     def on_bar(self, now: datetime, bar: dict, rib: dict | None,
                spy: dict | None, quote=None):
         before = len(self.s["steps"])
+        if rib and rib.get(TECH_STOP_EMA) is not None:
+            self.s["last_ema48"] = rib[TECH_STOP_EMA]   # for the stop line at entry
         self._on_bar(now, bar, rib, spy, quote)
         if STATUS_EVERY_BAR and len(self.s["steps"]) == before and rib:
             self._status(now, bar, rib)
@@ -554,22 +563,30 @@ class Engine:
         if s["half_size"]:
             n = max(1, n // 2)
             why_n += "; VIX/news HALF size"
-        risk = q["mid"] * OPTION_STOP * 100 * n
         trim_n = n // 2
+        risk_txt = (f"-{OPTION_STOP:.0%} stop risks "
+                    f"${_f(q['mid'] * OPTION_STOP * 100 * n, 0)}" if OPTION_STOP else
+                    "technical stop (no option-% stop), so the whole premium is "
+                    "at risk")
         self.step(14, now,
                   f"Size: {n} contract(s) ({why_n}) at ${_f(q['mid'] * 100 * n, 0)} "
-                  f"premium; -50% stop risks ${_f(risk, 0)}. Plan: "
+                  f"premium; {risk_txt}. Plan: "
                   + (f"sell {trim_n} at 61.8%, {n - trim_n} runner(s) on a rising stop."
                      if trim_n else "1 contract - stop to entry at 61.8%, then it runs "
                      "on a rising stop."))
         entry = round(q["mid"], 2)
         self.step(15, now, f"PAPER BUY {n} x {q.get('symbol') or f'SPXW {strike}{side[0]}'} "
                   f"at the mid ${_f(entry)} (no real order sent).")
-        stop_opt = round(entry * (1 - OPTION_STOP), 2)
+        stop_opt = round(entry * (1 - OPTION_STOP), 2) if OPTION_STOP else 0.0
         stop_px = s["prev_close"]
+        word = 'below' if side == 'CALL' else 'above'
+        e48 = s.get("last_ema48")
+        opt_txt = (f"option at ${_f(stop_opt)} (-{OPTION_STOP:.0%}), OR " if OPTION_STOP
+                   else "")
         self.step(16, now,
-                  f"STOP written: option at ${_f(stop_opt)} (-50%), OR a {self.bar} "
-                  f"close {'below' if side == 'CALL' else 'above'} prev close "
+                  f"STOP written: {opt_txt}a {self.bar} close {word} the 48 EMA"
+                  f"{' (now ' + _f(e48) + ')' if e48 is not None else ''} - the "
+                  f"technical stop - OR a {self.bar} close {word} prev close "
                   f"{_f(stop_px)}. Targets: 61.8% {_f(self.lv('mid', side))}, "
                   f"+1 ATR {_f(self.lv('full', side))}.")
         s["trades"].append({
@@ -579,7 +596,7 @@ class Engine:
             "trim_px": None, "exit": None, "exit_at": None, "why": None,
             "pnl": None, "last_mid": entry, "squeeze": bool(sq_good),
             "peak": entry, "spx_stop": None, "spx_stop_name": None,
-            "deep": False,
+            "deep": False, "tech_stop": True,
         })
         s["open"] = len(s["trades"]) - 1
         s["phase"] = "IN_TRADE"
@@ -620,9 +637,20 @@ class Engine:
         if not self.past(spx, s["prev_close"], side):
             tr["bar_stop"] = None
             self.step(16, now, f"Manual trade: SPX {_f(spx)} is on the other side "
-                      f"of prev close {_f(s['prev_close'])}, so that stop is off. "
-                      f"Only the option -50% stop (${_f(tr['stop_opt'])}), the "
-                      f"time stop and 3:55 flat apply.")
+                      f"of prev close {_f(s['prev_close'])}, so that stop is off.")
+        # Same for the 48 EMA: a manual trade taken against the ribbon would
+        # be stopped by the very next bar.
+        e48 = s.get("last_ema48")
+        if e48 is not None and not self.past(spx, e48, side):
+            tr["tech_stop"] = False
+            self.step(16, now, f"Manual trade: SPX {_f(spx)} is on the wrong side "
+                      f"of the 48 EMA ({_f(e48)}), so the technical stop is off.")
+        if tr.get("bar_stop", s["prev_close"]) is None and not tr["tech_stop"] \
+                and not OPTION_STOP:
+            tr["stop_opt"] = round(tr["entry"] * (1 - MANUAL_OPTION_STOP), 2)
+            self.step(16, now, f"Manual trade with no technical stop: using an "
+                      f"option -{MANUAL_OPTION_STOP:.0%} stop (${_f(tr['stop_opt'])}), "
+                      f"plus the time stop and 3:55 flat.")
         return True
 
     # ── steps 16-19 while IN_TRADE ───────────────────────────────────────
@@ -639,7 +667,8 @@ class Engine:
                 self._trail(q["mid"])
             if q["mid"] <= tr["stop_opt"]:
                 if not tr["trimmed"]:
-                    why = "option hit the -50% stop"
+                    why = (f"option hit the -{OPTION_STOP or MANUAL_OPTION_STOP:.0%} "
+                           f"stop")
                 elif tr["stop_opt"] > tr["entry"] + 0.005:
                     why = (f"runner trailing stop: option fell to ${_f(tr['stop_opt'])}, "
                            f"which locks {tr.get('lock', RUNNER_LOCK):.0%} of its best "
@@ -716,6 +745,11 @@ class Engine:
             self._exit(now, quote, 16, f"STOPPED: {self.bar} close {_f(c)} back through "
                        f"prev close {_f(bar_stop)}.")
             return
+        e48 = rib.get(TECH_STOP_EMA) if rib else None
+        if tr.get("tech_stop") and e48 is not None and not self.past(c, e48, side):
+            self._exit(now, quote, 16, f"STOPPED (technical): {self.bar} close {_f(c)} "
+                       f"through the 48 EMA ({_f(e48)}).")
+            return
         if tr["trimmed"] and rib and not self.past(c, rib["ema21"], side):
             self._exit(now, quote, 18, f"RUNNER EXIT: {self.bar} close {_f(c)} through "
                        f"the 21 EMA ({_f(rib['ema21'])}).")
@@ -769,7 +803,10 @@ class Engine:
         if not tr["trimmed"]:
             lines.append(f"      {_f(to_mid, 1)} pts to 61.8% ({_f(self.lv('mid', side))}); "
                          f"{_f(to_stop, 1)} pts above the prev-close stop "
-                         f"({_f(s['prev_close'])}); option stop ${_f(tr['stop_opt'])}.")
+                         f"({_f(s['prev_close'])}); technical stop: a {self.bar} close "
+                         f"through the 48 EMA ({_f(rib[TECH_STOP_EMA]) if rib else '?'}"
+                         f"{', ' + _f((spx - rib[TECH_STOP_EMA]) * sgn, 1) + ' pts away' if rib else ''})"
+                         + (f"; option stop ${_f(tr['stop_opt'])}." if tr['stop_opt'] else "."))
             if self.past(spx, self.lv("gg", side), side):
                 odds = GG_FINISH_BY_HOUR.get(now.hour)
                 if odds:

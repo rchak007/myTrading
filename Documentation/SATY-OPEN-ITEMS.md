@@ -20,7 +20,7 @@ The bot exits a trade that is not trimmed and not in profit **60 minutes** after
 entry (`TIME_STOP_MIN = 60`). This is **not in the Playbook**. It comes from the
 Notes PDF only (§12, time decay): *"Use a time stop: if the trade hasn't worked
 in 30–60 minutes, get out."* Decide: keep it at 60, tighten to 30, or remove it
-and rely on the Playbook's −50% stop and 3:55 flat.
+and rely on the technical stop (48 EMA close; the −50% stop was replaced 2026-12-15) and 3:55 flat.
 
 ### ❓ OPEN — pullback depth (step 11)
 **Changed 2026-12-10** (*"pullback is just to 8 EMA .. & not close"*): while
@@ -310,14 +310,14 @@ The user asked to remove it for paper trading so the bots log every setup
   `test_two_losses_end_the_day_when_the_live_limit_is_on` proves the rule
   still works when the values are set.
 - Still in force: no entries before 9:45 or after 3:00 PM ET, flat at 3:55,
-  70%-of-ATR skip, −50% option stop.
+  70%-of-ATR skip, technical stop (48 EMA close; replaced −50% on 2026-12-15).
 - Paper stats after 2026-12-14 include trades 3, 4, ... that the live rule
   would have skipped — keep that in mind when reviewing the first 30 trades
   (could split stats into "first 2 of the day" vs "later").
 
 ### ✔ FROM THE PLAYBOOK (for reference, no action)
 - 2 trades or 2 losses ends the day (p. 42, p. 47) — OFF in the paper bots since 2026-12-14, see the ⚠️ item above
-- −50% hard stop on the option; ½ size at VIX ≥ 28 (p. 42)
+- −50% hard stop on the option; ½ size at VIX ≥ 28 (p. 42) — the −50% part replaced in the bots by a 48 EMA close stop on 2026-12-15 (user; Discord says Saty uses technical stops; confirm with him)
 - Skip entries once 70%+ of the ATR is used (p. 16; Notes)
 - No entries in the first 15 minutes or near news (p. 41)
 - A manual paper trade (`saty_paper`) counts toward the 2-trade limit. That's

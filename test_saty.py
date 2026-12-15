@@ -236,18 +236,43 @@ def test_quiet_bars_send_nothing():
     assert len(e.s["steps"]) == n
 
 
-def test_option_stop_minus_50():
-    e = fresh()
-    opt = FakeOption(14.0)
-    e.on_tick(at(9, 45, 5), 7310.0)
-    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7335, 7312, 7333), rib(7333), None, opt)
-    e.on_bar(at(10, 0, 20), bar(10, 0, 7334, 7336, 7329, 7332),
-             rib(7332, ema8=7330), None, opt)
+def test_option_down_50_is_no_longer_a_stop():
+    """2026-12-15: technical stop replaced the -50% option stop."""
+    e, opt = _in_call_trade(14.0)
     opt.mid = 6.9
     e.on_tick(at(10, 20), 7315.0, opt)
+    assert e.s["phase"] == "IN_TRADE" and e.s["trades"][0]["exit"] is None
+
+
+def test_close_through_the_48_ema_is_the_technical_stop():
+    e, opt = _in_call_trade(14.0)
+    stop_line = next(x["text"] for x in e.s["steps"] if x["n"] == 16)
+    assert "48 EMA" in stop_line and "-50%" not in stop_line
+    # close above the 48 (still above prev close): stays in
+    e.on_bar(at(10, 10, 20), bar(10, 10, 7332, 7333, 7318, 7320),
+             {**rib(7320), "ema48": 7316.0}, None, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    opt.mid = 8.0
+    e.on_bar(at(10, 20, 20), bar(10, 20, 7320, 7321, 7310, 7312),
+             {**rib(7312), "ema48": 7316.0}, None, opt)
     t = e.s["trades"][0]
-    assert t["pnl"] < 0 and "-50%" in t["why"]
+    assert t["exit"] == 8.0 and "technical" in t["why"] and "48 EMA" in t["why"]
     assert e.s["steps"][-1]["n"] == 16
+
+
+def test_put_technical_stop_is_a_close_above_the_48():
+    import saty_engine as se
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7280.0)
+    opt = FakeOption(15.0)
+    assert e.manual_entry(at(10, 0), "PUT", 7260.0, opt)
+    tr = e.s["trades"][0]
+    e.on_bar(at(10, 10, 20), bar(10, 10, 7260, 7270, 7255, 7262),
+             {**rib(7262, bull=False), "ema48": 7268.0}, None, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    e.on_bar(at(10, 20, 20), bar(10, 20, 7262, 7275, 7260, 7271),
+             {**rib(7271, bull=False), "ema48": 7268.0}, None, opt)
+    assert tr["exit"] is not None and "48 EMA" in tr["why"]
 
 
 def _two_losing_trades(e):
@@ -261,10 +286,10 @@ def _two_losing_trades(e):
                  rib(7332, ema8=7330), None, opt)
         assert e.s["phase"] == "IN_TRADE"
         opt.mid = 6.0
-        e.on_tick(at(h, m2 + 5), 7315.0, opt)
-        # back inside the box so the next trigger can fire
+        # back inside the box AND through the 48 EMA: technical stop, a loss
         e.on_bar(at(h, m2 + 10, 20), bar(h, m2 + 10, 7320, 7322, 7300, 7310),
-                 rib(7310), None, opt)
+                 {**rib(7310), "ema48": 7318.0}, None, opt)
+        assert e.s["phase"] != "IN_TRADE"
 
 
 def test_two_losses_end_the_day_when_the_live_limit_is_on():
@@ -313,7 +338,8 @@ def test_state_survives_json_restart():
              rib(7332, ema8=7330), None, opt)
     e2 = Engine(json.loads(json.dumps(e.s)))
     opt.mid = 7.0
-    e2.on_tick(at(10, 30), 7318.0, opt)
+    e2.on_bar(at(10, 30, 20), bar(10, 30, 7320, 7321, 7312, 7314),
+              {**rib(7314), "ema48": 7318.0}, None, opt)
     assert e2.s["trades"][0]["exit"] == 7.0, "restart must keep managing the trade"
 
 
