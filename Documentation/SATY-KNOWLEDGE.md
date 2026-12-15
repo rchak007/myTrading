@@ -101,6 +101,7 @@ Past ±61.8 = stretched; near 0 = at the pivot. Good for "am I chasing?".
 | 10 | SPY volume agrees | logged only |
 | 11 | **Pullback** to the 8 EMA, still past the trigger | ✓ enters on the live **touch** (±10% ATR) — no close needed (changed 2026-12-10) |
 | 12 | Stop: option −50% OR a close back through the anchor | **changed 2026-12-15:** technical stop — a bar close through the 48 EMA (or back through prev close); no option −% stop (Discord answer, Saty to confirm) |
+| 12b | Lower-high exit (Saty, 12/14 reply) | **built 2026-12-15:** 1st lower high → sell half + stop to breakeven on SPX; 2nd → out (mirror for puts) |
 | — | No new entries after 15:00 ET (12:00 PT) | ✓ |
 | — | Strike: nearest ATM, today's expiry | ✓ |
 | 10b | TTM Squeeze at the trigger | **sizes only**: on our side → 4 contracts, else 2 (2026-12-12) |

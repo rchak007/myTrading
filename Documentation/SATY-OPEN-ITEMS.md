@@ -212,6 +212,14 @@ From his reply to our paper trade (details: SATY-KNOWLEDGE.md "Lessons from
 5. **Scale at resistance** (prior day's high, overnight supply) as well as
    61.8%.
 Already done from this day: technical 48 EMA stop (2026-12-15).
+**Built 2026-12-15:** #1 lower-high exit (`LOWER_HIGH_EXIT`, swing = bar high
+above both neighbours, vs the day's extreme before entry; 1st = sell half +
+SPX breakeven stop, 2nd = out) and #4 context lines, log only (overnight /
+pre-market high-low from SPY extended hours, prior day high-low, VWAP from
+SPY, VIX vs its open, 3-min PO) in the open "Context" step, at entry and in
+Holding lines. 12/14 replay on Yahoo 1-min data: exit 10:09 ET ≈ SPX 7110
+instead of 10:14 ≈ 7104. Not built yet: H21 / Multiday trigger context, #2
+short-leash timer, #3 PO-extreme entry, #5 scale at resistance, Phase C/E.
 
 ### 🐞 OPEN — SPX bot's DAY ATR is ~5% low vs TradingView (found 2026-12-14) — user to run the check on Pi 1
 On 2026-12-14 the bot's levels used ATR **122.51** (trigger 7,095.08, 61.8%

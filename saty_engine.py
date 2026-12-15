@@ -65,6 +65,15 @@ RUNNER_LOCK_DEEP = 0.70     # ... 70% once SPX has reached 78.6%
 OPTION_STOP = None
 TECH_STOP_EMA = "ema48"
 MANUAL_OPTION_STOP = 0.50   # manual trade with no technical stop in force
+# LOWER-HIGH EXIT (Saty's reply, 12/14/26): "needs to make a higher high over
+# prior opening drive otherwise need to cut it ... Lower high ..., move stop
+# b/e and/or scale/exit. If still holding, exit on 2nd lower high."
+# A swing high = a closed bar whose high is above the bars either side of it
+# (our definition; mirror for puts). Measured against the day's extreme
+# before entry (the opening drive). 1st lower high: sell half (2+ contracts)
+# and stop to breakeven on SPX; 2nd: out.
+LOWER_HIGH_EXIT = True
+LOWER_HIGH_EXIT_AFTER = 2
 PULLBACK_TOL_ATR = 0.10     # bar low within 0.10 x daily ATR of the 8 EMA
 FAN_MIN_ATR = 0.03          # 8-48 EMA gap (Pro ribbon) >= 3% of daily ATR = "fanned"
 ATR_USED_MAX = 0.70         # skip new entries past 70% of ATR (p. 16)
@@ -264,9 +273,74 @@ class Engine:
         if t >= SESSION_END and not s["closed"]:
             self.close_day(now)
 
+    def _remember_bar(self, bar: dict):
+        tc = bar.get("t_close") or bar.get("t")
+        rec = {"tc": tc.isoformat() if isinstance(tc, datetime) else str(tc),
+               "h": float(bar["high"]), "l": float(bar["low"])}
+        hl = self.s.setdefault("hl", [])
+        if not hl or hl[-1]["tc"] != rec["tc"]:
+            hl.append(rec)
+            del hl[:-240]
+
+    # ── context (log only): levels the bot does not trade on yet ─────────
+    def set_context(self, now: datetime, ctx: dict):
+        """Overnight / prior-day levels, VIX at the open. Written once as a
+        step; later bars refresh VWAP / PO in s['ctx']. Never changes a
+        decision (Phase A, 2026-12-15)."""
+        s = self.s
+        old = s.get("ctx") or {}
+        s["ctx"] = {**old, **{k: v for k, v in ctx.items() if v is not None}}
+        if old.get("written"):
+            return
+        s["ctx"]["written"] = True
+        c = s["ctx"]
+        parts = []
+        if c.get("on_high") is not None:
+            parts.append(f"overnight / pre-market high {_f(c['on_high'])} (supply), "
+                         f"low {_f(c['on_low'])} (demand)")
+        if c.get("pd_high") is not None:
+            parts.append(f"prior day high {_f(c['pd_high'])}, low {_f(c['pd_low'])}")
+        if c.get("vix_now") is not None:
+            parts.append(f"VIX {_f(c['vix_now'])} vs prior close {_f(s.get('vix'))}")
+        self.step(3, now, "CONTEXT (log only): " + "; ".join(parts) + "."
+                  + (" SPX values converted from SPY extended hours." if
+                     c.get("on_high") is not None else ""), title="Context")
+
+    def context_line(self, spx: float | None, side: str | None) -> str:
+        """Where price sits vs the context levels. '' if no context."""
+        c = self.s.get("ctx") or {}
+        if not c or spx is None:
+            return ""
+        bits = []
+        if c.get("vwap") is not None:
+            bits.append(f"VWAP {_f(c['vwap'])} ({_f(spx - c['vwap'], 1)} pts "
+                        f"{'above' if spx >= c['vwap'] else 'below'})")
+        po = c.get("po")
+        if po:
+            bits.append(f"3m PO {po.get('osc', 0):+.1f} ({po.get('zone', '?')})")
+        lv = []
+        for k, name in (("on_high", "overnight high"), ("pd_high", "prior day high"),
+                        ("on_low", "overnight low"), ("pd_low", "prior day low")):
+            v = c.get(k)
+            if v is None:
+                continue
+            ahead = (v > spx) if side != "PUT" else (v < spx)
+            if ahead:
+                lv.append((abs(v - spx), name, v))
+        if lv:
+            d, name, v = min(lv)
+            bits.append(f"nearest {'resistance' if side != 'PUT' else 'support'}: "
+                        f"{name} {_f(v)} ({_f(d, 1)} pts away)")
+        if c.get("vix_now") is not None and c.get("vix_open") is not None:
+            bits.append(f"VIX {_f(c['vix_now'])} "
+                        f"({'fading' if c['vix_now'] < c['vix_open'] else 'rising'} "
+                        f"vs open {_f(c['vix_open'])})")
+        return "Context: " + "; ".join(bits) + "." if bits else ""
+
     def note_range(self, bar: dict):
         """Catch-up bar: widen the day's high/low only, no signals."""
         s = self.s
+        self._remember_bar(bar)
         for k in ("high", "low"):
             v = float(bar[k])
             s["day_high"] = v if s["day_high"] is None else max(s["day_high"], v)
@@ -278,6 +352,9 @@ class Engine:
         before = len(self.s["steps"])
         if rib and rib.get(TECH_STOP_EMA) is not None:
             self.s["last_ema48"] = rib[TECH_STOP_EMA]   # for the stop line at entry
+        self._remember_bar(bar)
+        if bar.get("po"):
+            self.s.setdefault("ctx", {})["po"] = bar["po"]
         self._on_bar(now, bar, rib, spy, quote)
         if STATUS_EVERY_BAR and len(self.s["steps"]) == before and rib:
             self._status(now, bar, rib)
@@ -597,9 +674,21 @@ class Engine:
             "pnl": None, "last_mid": entry, "squeeze": bool(sq_good),
             "peak": entry, "spx_stop": None, "spx_stop_name": None,
             "deep": False, "tech_stop": True,
+            "ref_ext": (s["day_high"] if side == "CALL" else s["day_low"]),
+            "lower_highs": 0, "swing_tc": None, "be_spx": None,
         })
         s["open"] = len(s["trades"]) - 1
         s["phase"] = "IN_TRADE"
+        cl = self.context_line(spx, side)
+        if cl:
+            self.step(15, now, cl, title="Context at entry")
+        if LOWER_HIGH_EXIT:
+            hi = "high" if side == "CALL" else "low"
+            self.step(16, now, f"SHORT LEASH: needs a {'higher high' if side == 'CALL' else 'lower low'} "
+                      f"than the day's {hi} before entry "
+                      f"({_f(s['trades'][-1]['ref_ext'])}). 1st failed swing: sell half, "
+                      f"stop to breakeven (SPX {_f(spx)}); 2nd: out.",
+                      title="Short leash")
 
     # ── a paper trade the user asked for, outside the rules ──────────────
     def manual_entry(self, now, side: str, spx: float | None, quote, why: str = ""):
@@ -661,6 +750,11 @@ class Engine:
         tr = self._trade()
         side = tr["side"]
         q = quote(side, tr["strike"])
+        if tr.get("be_spx") is not None and not self.past(spx, tr["be_spx"], side):
+            self._exit(now, quote, 16, f"BREAKEVEN STOP: SPX {_f(spx)} back to the "
+                       f"entry price {_f(tr['be_spx'])} after a "
+                       f"{'lower high' if side == 'CALL' else 'higher low'}.", q=q)
+            return
         if q and q.get("mid"):
             tr["last_mid"] = q["mid"]
             if tr["trimmed"]:
@@ -722,6 +816,11 @@ class Engine:
                 f"never below entry ${_f(tr['entry'])}), SPX back to 38.2% "
                 f"{_f(tr['spx_stop'])}, or a {self.bar} close through the 21 EMA. "
                 f"At 78.6% it tightens; +1 ATR {_f(self.lv('full', side))} sells the rest.")
+        if tr.get("trim_n"):
+            self.step(17, now, f"61.8% HIT: SPX {_f(spx)}, option ${_f(mid)}. Half was "
+                      f"already sold at the lower high, so the rest are runners now. "
+                      + plan)
+            return
         if tr["contracts"] >= 2:
             half = tr["contracts"] // 2
             tr["trim_px"], tr["trim_n"] = mid, half
@@ -734,6 +833,58 @@ class Engine:
                       f"61.8% HIT: SPX {_f(spx)}, option ${_f(mid)} "
                       f"({(mid / tr['entry'] - 1):+.0%}). 1 contract can't be halved, "
                       f"so it becomes the runner. " + plan)
+
+    def _swing_check(self, now, quote, c) -> bool:
+        """Saty's lower-high rule on CLOSED bars. True if the trade was closed."""
+        s = self.s
+        tr = self._trade()
+        side = tr["side"]
+        hl = s.get("hl") or []
+        if len(hl) < 3 or tr.get("ref_ext") is None:
+            return False
+        a, m, b = hl[-3], hl[-2], hl[-1]
+        if (datetime.fromisoformat(m["tc"]) <= datetime.fromisoformat(tr["entry_at"])
+                or m["tc"] == tr.get("swing_tc")):
+            return False                      # swing bar must close after entry
+        if side == "CALL":
+            if not (m["h"] > a["h"] and m["h"] > b["h"]):
+                return False
+            v, better = m["h"], m["h"] > tr["ref_ext"]
+        else:
+            if not (m["l"] < a["l"] and m["l"] < b["l"]):
+                return False
+            v, better = m["l"], m["l"] < tr["ref_ext"]
+        tr["swing_tc"] = m["tc"]
+        word = "high" if side == "CALL" else "low"
+        if better:
+            prev, tr["ref_ext"], tr["lower_highs"] = tr["ref_ext"], v, 0
+            self.step(16, now, f"{'HIGHER HIGH' if side == 'CALL' else 'LOWER LOW'}: "
+                      f"swing {word} {_f(v)} beat {_f(prev)}. Trade healthy.",
+                      title="Swing")
+            return False
+        tr["lower_highs"] += 1
+        n_lh = tr["lower_highs"]
+        name = "LOWER HIGH" if side == "CALL" else "HIGHER LOW"
+        if n_lh >= LOWER_HIGH_EXIT_AFTER:
+            self._exit(now, quote, 16, f"EXIT on the 2nd {name}: swing {word} {_f(v)} "
+                       f"did not beat {_f(tr['ref_ext'])} (Saty: \"exit on 2nd lower "
+                       f"high\"). {self.bar} close {_f(c)}.")
+            return True
+        q = quote(side, tr["strike"]) if quote else None
+        mid = (q or {}).get("mid") or tr.get("last_mid") or tr["entry"]
+        sold = ""
+        if not tr["trimmed"] and not tr.get("trim_n") and tr["contracts"] >= 2:
+            half = tr["contracts"] // 2
+            tr["trim_px"], tr["trim_n"] = round(mid, 2), half
+            sold = (f" Paper-sold {half} of {tr['contracts']} at ${_f(mid)} "
+                    f"({(mid / tr['entry'] - 1):+.0%}, "
+                    f"{_m((mid - tr['entry']) * 100 * half)}).")
+        tr["be_spx"] = tr["spx_entry"]
+        self.step(16, now, f"1st {name}: swing {word} {_f(v)} did not beat "
+                  f"{_f(tr['ref_ext'])}.{sold} Stop now breakeven: SPX back to entry "
+                  f"{_f(tr['spx_entry'])} closes the rest; a 2nd {name.lower()} exits.",
+                  title="Lower high")
+        return False
 
     def _manage_bar(self, now, bar, rib, quote):
         s = self.s
@@ -753,6 +904,8 @@ class Engine:
         if tr["trimmed"] and rib and not self.past(c, rib["ema21"], side):
             self._exit(now, quote, 18, f"RUNNER EXIT: {self.bar} close {_f(c)} through "
                        f"the 21 EMA ({_f(rib['ema21'])}).")
+            return
+        if LOWER_HIGH_EXIT and self._swing_check(now, quote, c):
             return
         held = now - datetime.fromisoformat(tr["entry_at"])
         if (not tr["trimmed"] and held >= timedelta(minutes=TIME_STOP_MIN)
@@ -821,6 +974,9 @@ class Engine:
                          f"{_f(tr['spx_stop']) if tr.get('spx_stop') else ''}, or a "
                          f"{self.bar} close through the 21 EMA "
                          f"({_f(rib['ema21']) if rib else '?'}).")
+        cl = self.context_line(spx, side)
+        if cl:
+            lines.append("      " + cl)
         self.step(16, now, "\n".join(lines), title="Holding")
 
     def _exit(self, now, quote, n, why, q=None):

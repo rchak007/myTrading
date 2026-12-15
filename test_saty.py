@@ -275,6 +275,103 @@ def test_put_technical_stop_is_a_close_above_the_48():
     assert tr["exit"] is not None and "48 EMA" in tr["why"]
 
 
+def _feed(e, opt, h, m, hi, lo, c, e48=7300.0):
+    e.on_bar(at(h, m, 20), bar(h, m, c, hi, lo, c), {**rib(c), "ema48": e48}, None, opt)
+
+
+def test_first_lower_high_sells_half_and_moves_stop_to_breakeven():
+    """12/14 shape: drive high, entry on the pullback, bounces fail lower."""
+    e, opt = _in_call_trade(15.0)          # entry ~10:00 at SPX 7332, 2 contracts
+    t = e.s["trades"][0]
+    assert t["contracts"] == 2 and t["ref_ext"] >= 7336     # day high before entry
+    assert any(x.get("title") == "Short leash" for x in e.s["steps"])
+    _feed(e, opt, 10, 10, 7334, 7326, 7330)
+    _feed(e, opt, 10, 20, 7335, 7327, 7331)                 # swing high 7335 < 7336
+    _feed(e, opt, 10, 30, 7332, 7324, 7328)                 # confirms it
+    assert t["lower_highs"] == 1 and t["trim_n"] == 1 and t["be_spx"] == t["spx_entry"]
+    assert e.s["phase"] == "IN_TRADE"
+    opt.mid = 13.0
+    e.on_tick(at(10, 31), t["spx_entry"] - 0.5, opt)       # back to entry -> out
+    assert t["exit"] == 13.0 and "BREAKEVEN" in t["why"]
+
+
+def test_second_lower_high_exits():
+    e, opt = _in_call_trade(15.0)
+    t = e.s["trades"][0]
+    t["be_spx"] = None
+    _feed(e, opt, 10, 10, 7334, 7326, 7333)
+    _feed(e, opt, 10, 20, 7335, 7327, 7333)
+    _feed(e, opt, 10, 30, 7332, 7324, 7333)                 # 1st lower high
+    t["be_spx"] = 7300.0                                    # keep it open for the test
+    _feed(e, opt, 10, 40, 7334, 7326, 7333)
+    _feed(e, opt, 10, 50, 7333, 7325, 7333)                 # 2nd lower high (7334)
+    assert t["exit"] is not None and "2nd LOWER HIGH" in t["why"]
+
+
+def test_higher_high_resets_the_leash():
+    e, opt = _in_call_trade(15.0)
+    t = e.s["trades"][0]
+    _feed(e, opt, 10, 10, 7338, 7330, 7336)
+    _feed(e, opt, 10, 20, 7345, 7334, 7342)                 # swing high 7345 > ref
+    _feed(e, opt, 10, 30, 7343, 7335, 7340)
+    assert t["lower_highs"] == 0 and t["ref_ext"] == 7345 and t["be_spx"] is None
+    assert any(x.get("title") == "Swing" for x in e.s["steps"])
+
+
+def test_put_mirror_uses_higher_lows():
+    e = fresh()
+    e.on_tick(at(9, 45, 5), 7280.0)
+    opt = FakeOption(15.0)
+    assert e.manual_entry(at(10, 0), "PUT", 7260.0, opt)
+    t = e.s["trades"][0]
+    t["ref_ext"] = 7255.0
+    b = lambda h, m, hi, lo, c: e.on_bar(at(h, m, 20), bar(h, m, c, hi, lo, c),
+                                         {**rib(c, bull=False), "ema48": 7290.0}, None, opt)
+    b(10, 10, 7266, 7258, 7262)
+    b(10, 20, 7265, 7257, 7261)                             # swing low 7257 > 7255
+    b(10, 30, 7268, 7259, 7263)
+    assert t["lower_highs"] == 1 and t["be_spx"] == t["spx_entry"]
+
+
+def test_context_is_logged_once_and_never_blocks():
+    e = fresh()
+    e.set_context(at(9, 31), {"on_high": 7330.5, "on_low": 7290.0, "pd_high": 7340.0,
+                              "pd_low": 7280.0, "vix_now": 21.0, "vix_open": 21.5})
+    e.set_context(at(9, 40), {"vwap": 7312.0})
+    assert sum(1 for x in e.s["steps"] if x.get("title") == "Context") == 1
+    line = e.context_line(7320.0, "CALL")
+    assert "VWAP 7,312.00" in line and "overnight high 7,330.50" in line and "fading" in line
+    e2, _ = _in_call_trade(15.0)                            # trades exactly as before
+
+
+def test_vwap_and_overnight_context_from_spy():
+    import saty_bot as sb
+    d = DAY.date()
+    T = lambda dd, h, m: datetime.combine(dd, datetime.min.time(), ET).replace(hour=h, minute=m)
+    prev = d - timedelta(days=3)                       # Friday before a Monday
+
+    class FakeMkt:
+        def candles(self, symbol, minutes, days, ext=False):
+            if minutes is None:
+                c = 7000.0 if symbol == "$SPX" else 700.0
+                return [{"t": T(prev, 0, 0), "high": c + 20, "low": c - 30, "close": c}]
+            return [{"t": T(prev, 15, 0), "high": 710, "low": 690, "close": 700},   # day session
+                    {"t": T(prev, 17, 0), "high": 705, "low": 699, "close": 703},   # after hours
+                    {"t": T(d, 8, 0), "high": 711.8, "low": 702, "close": 706}]     # pre-market
+
+        def last(self, symbol):
+            return 22.5
+
+    ctx = sb.context_at_open(FakeMkt(), d)
+    assert ctx["pd_high"] == 7020 and ctx["pd_low"] == 6970
+    assert ctx["on_high"] == 7118.0 and ctx["on_low"] == 6990.0    # x10 ratio
+    assert ctx["vix_open"] == 22.5
+    bars = {T(d, 9, 30): {"high": 101, "low": 99, "close": 100, "volume": 100},
+            T(d, 9, 33): {"high": 103, "low": 101, "close": 102, "volume": 300},
+            T(d, 8, 0): {"high": 90, "low": 90, "close": 90, "volume": 9999}}   # pre-market ignored
+    assert sb.vwap_spx(bars, T(d, 9, 33), d, 10.0) == 1015.0
+
+
 def _two_losing_trades(e):
     opt = FakeOption(14.0)
     e.on_tick(at(9, 45, 5), 7310.0)
@@ -612,7 +709,7 @@ def test_pullback_enters_on_the_live_touch_without_a_bar_close():
     assert e.s["phase"] == "IN_TRADE"
     t = e.s["trades"][0]
     assert "T09:53:00" in t["entry_at"] and t["spx_entry"] == 7334 + tol - 1
-    assert "no bar close needed" in e.s["steps"][-5]["text"]
+    assert any("no bar close needed" in x["text"] for x in e.s["steps"] if x["n"] == 11)
 
 
 def test_touch_inside_the_box_or_before_945_is_not_an_entry():

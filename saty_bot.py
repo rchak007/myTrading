@@ -64,6 +64,7 @@ if str(HERE) not in sys.path:
 
 import saty_levels as sl                                   # noqa: E402
 import ttm_squeeze                                         # noqa: E402
+import phase_oscillator                                    # noqa: E402
 from saty_engine import Engine, FAN_MIN_ATR                # noqa: E402
 
 ET = ZoneInfo("America/New_York")
@@ -159,7 +160,8 @@ class Market:
         self.wrapper = job.get_schwab_client()
         self.raw = _raw_client(self.wrapper)
 
-    def candles(self, symbol: str, *, minutes: int | None, days: int) -> list[dict]:
+    def candles(self, symbol: str, *, minutes: int | None, days: int,
+                ext: bool = False) -> list[dict]:
         # endDate MUST be given: without it Schwab ends the series at the
         # PREVIOUS business day's close, so today's bars never show up
         # (2026-12-07: the bot saw no bars and called it a holiday). Same
@@ -170,7 +172,7 @@ class Market:
             if minutes:
                 r = self.raw.price_history(symbol, periodType="day", period=days,
                                            frequencyType="minute", frequency=fetch,
-                                           endDate=end, needExtendedHoursData=False)
+                                           endDate=end, needExtendedHoursData=ext)
             else:
                 r = self.raw.price_history(symbol, periodType="year", period=1,
                                            frequencyType="daily", frequency=1,
@@ -227,6 +229,47 @@ class Market:
 
 
 # ── premarket inputs ────────────────────────────────────────────────────
+def context_at_open(mkt: Market, day: date) -> dict:
+    """Phase A context (log only): prior day high/low (SPX daily) and the
+    overnight / pre-market high and low (SPY with extended hours - Schwab
+    gives 4-8 PM and 7-9:30 AM ET - converted to SPX by the prior close
+    ratio). Never raises; missing pieces are just left out."""
+    ctx: dict = {}
+    try:
+        daily = [b for b in mkt.candles("$SPX", minutes=None, days=0)
+                 if b["t"].date() < day]
+        spy_d = [b for b in mkt.candles("SPY", minutes=None, days=0)
+                 if b["t"].date() < day]
+        if daily:
+            ctx["pd_high"], ctx["pd_low"] = daily[-1]["high"], daily[-1]["low"]
+        ratio = (daily[-1]["close"] / spy_d[-1]["close"]) if daily and spy_d else None
+        prev = daily[-1]["t"].date() if daily else None
+        ext = mkt.candles("SPY", minutes=1, days=3, ext=True)
+        night = [b for b in ext if prev and (
+            (b["t"].date() == prev and b["t"].time() >= CLOSE) or
+            (b["t"].date() == day and b["t"].time() < OPEN))]
+        if night and ratio:
+            ctx["on_high"] = round(max(b["high"] for b in night) * ratio, 2)
+            ctx["on_low"] = round(min(b["low"] for b in night) * ratio, 2)
+        ctx["vix_now"] = ctx["vix_open"] = mkt.last("$VIX")
+    except Exception as e:                               # noqa: BLE001
+        log(f"context lookup failed: {type(e).__name__}: {e}")
+    return ctx
+
+
+def vwap_spx(spy_bars: dict, upto: datetime, day: date, ratio: float | None):
+    """Session VWAP from SPY bars (SPX has no volume), in SPX points."""
+    num = vol = 0.0
+    for t, b in spy_bars.items():
+        if t.date() == day and OPEN <= t.time() and t <= upto:
+            v = float(b.get("volume") or 0)
+            num += (b["high"] + b["low"] + b["close"]) / 3 * v
+            vol += v
+    if not vol or not ratio:
+        return None
+    return round(num / vol * ratio, 2)
+
+
 def news_for(day: date) -> tuple[list[str], str]:
     """Official calendars (saty_news.py): FOMC from federalreserve.gov,
     CPI/PPI/jobs/PCE/GDP from FRED. Never raises."""
@@ -327,7 +370,7 @@ STEP_RULES = {
     13: "Nearest $5 SPXW strike, expiring today",
     14: "2 contracts; 4 if the TTM Squeeze is on our side (fired ≤5 bars ago, or 3+ red dots, histogram building our way). Half size halves it",
     15: "Paper buy at the mid",
-    16: "Technical stop: a {bar} close through the 48 EMA (or back through prev close). No option -% stop",
+    16: "Stops: a {bar} close through the 48 EMA (or prev close); 1st lower high (higher low for puts) = sell half + stop to breakeven, 2nd = out",
     17: "SPX reaches 61.8% → sell half; the rest are runners, stop to entry or better",
     18: "Runner stop only moves up: option keeps 50% of its best gain (70% after 78.6%), SPX back to 38.2% (61.8% after 78.6%), or a {bar} close through the 21 EMA. Sell the rest at ±1 ATR",
     19: "60 min in, not trimmed, not in profit → exit",
@@ -698,6 +741,9 @@ def run(preview: bool = False) -> int:
             time.sleep(min(TICK_S, max(1, (datetime.combine(day, OPEN, ET) - now)
                                        .total_seconds())))
             continue
+        if not (eng.s.get("ctx") or {}).get("written"):
+            eng.set_context(now, context_at_open(mkt, day))
+            save(day, eng, meta)
 
         # Closed bars (BAR_MIN long) we haven't fed yet.
         boundary = now.replace(second=0, microsecond=0,
@@ -735,6 +781,7 @@ def run(preview: bool = False) -> int:
                 log(f"catch-up: {len(stale)} old bar(s) used for the range only")
                 last_bar = meta["last_bar"]
             spy_bars = {b["t"]: b for b in mkt.candles("SPY", minutes=BAR_MIN, days=2)}
+            vix_now = mkt.last("$VIX") if today else None
             for b in today:
                 if last_bar and b["t"] <= datetime.fromisoformat(last_bar):
                     continue
@@ -752,6 +799,15 @@ def run(preview: bool = False) -> int:
                     bar["ttm"] = ttm_squeeze.read([x for x in closed if x["t"] <= b["t"]])
                 except Exception:                        # noqa: BLE001
                     bar["ttm"] = None
+                try:                     # context only (Phase A, 2026-12-15)
+                    r = phase_oscillator.read([x for x in closed if x["t"] <= b["t"]])
+                    bar["po"] = ({"osc": round(r["osc"], 1), "zone": r["zone"]}
+                                 if r else None)
+                    ratio = (b["close"] / sb["close"]) if sb and sb.get("close") else None
+                    eng.set_context(now, {"vwap": vwap_spx(spy_bars, b["t"], day, ratio),
+                                          "vix_now": vix_now})
+                except Exception as e:                   # noqa: BLE001
+                    log(f"context update failed: {type(e).__name__}: {e}")
                 phase_before, n_before = eng.s["phase"], len(eng.s["steps"])
                 eng.on_bar(now, bar, rib, spy, quote)
                 try:
