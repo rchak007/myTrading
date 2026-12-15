@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+drive_notes.py
+==============
+Upload Saty notes (and their screenshots) from Pi 2 to the user's own Google
+Drive, as the user, with the narrow `drive.file` scope: this app can only see
+files and folders IT created, nothing else in the Drive.
+
+Files stay OUT of the public repo. Secrets live only on Pi 2:
+  ~/.config/myTrading/pi2-drive-oauth.json   OAuth client (Desktop app)
+  ~/.config/myTrading/pi2-drive-token.json   the user's sign-in (written here)
+  ~/.config/myTrading/pi2-drive-folders.json folder ids this app created
+
+    .venv/bin/python drive_notes.py login            # once (and if it expires)
+    .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14
+
+`upload` puts the folder under "SATY-NOTES/<folder name>/" in My Drive
+(the user can move SATY-NOTES into any folder; access follows it). Markdown
+files become Google Docs; everything else is uploaded as is. A file whose
+name is already there is skipped, so re-running is safe.
+
+The OAuth app is in Google's "Testing" mode, so the sign-in expires after
+7 days; `upload` then says to run `login` again. Never prints a secret.
+"""
+import json
+import mimetypes
+import os
+import sys
+from pathlib import Path
+
+CFG = Path.home() / ".config" / "myTrading"
+CLIENT = CFG / "pi2-drive-oauth.json"
+TOKEN = CFG / "pi2-drive-token.json"
+FOLDERS = CFG / "pi2-drive-folders.json"
+SCOPES = ["https://www.googleapis.com/auth/drive.file"]
+ROOT_NAME = "SATY-NOTES"
+REDIRECT = "http://localhost:8765/"
+API = "https://www.googleapis.com/drive/v3/files"
+UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
+FOLDER_MIME = "application/vnd.google-apps.folder"
+DOC_MIME = "application/vnd.google-apps.document"
+
+
+def _write_private(path: Path, text: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def login():
+    from google_auth_oauthlib.flow import Flow
+    os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")   # localhost redirect
+    flow = Flow.from_client_secrets_file(str(CLIENT), scopes=SCOPES,
+                                         redirect_uri=REDIRECT)
+    url, _ = flow.authorization_url(access_type="offline", prompt="consent")
+    print("\n1. Open this link in your browser and click Allow:\n")
+    print(url)
+    print("\n2. The browser then shows an error page (localhost) - that is expected.")
+    print("   Copy the WHOLE address from the address bar and paste it here.\n")
+    resp = input("Pasted address: ").strip()
+    flow.fetch_token(authorization_response=resp)
+    _write_private(TOKEN, flow.credentials.to_json())
+    print(f"\nSigned in. Saved to {TOKEN} (owner-only).")
+
+
+def _session():
+    from google.oauth2.credentials import Credentials
+    from google.auth.transport.requests import AuthorizedSession, Request
+    if not TOKEN.exists():
+        sys.exit("Not signed in yet: run  .venv/bin/python drive_notes.py login")
+    creds = Credentials.from_authorized_user_file(str(TOKEN), SCOPES)
+    if not creds.valid:
+        try:
+            creds.refresh(Request())
+        except Exception as e:                               # noqa: BLE001
+            sys.exit(f"Sign-in expired ({type(e).__name__}). Run: "
+                     ".venv/bin/python drive_notes.py login")
+        _write_private(TOKEN, creds.to_json())
+    return AuthorizedSession(creds)
+
+
+def _ok(r):
+    if r.status_code >= 300:
+        sys.exit(f"Drive error {r.status_code}: {r.text[:300]}")
+    return r.json()
+
+
+def _find(s, name, parent):
+    q = (f"name = '{name.replace(chr(39), chr(92) + chr(39))}' and "
+         f"'{parent}' in parents and trashed = false")
+    r = _ok(s.get(API, params={"q": q, "fields": "files(id,name)"}))
+    return r["files"][0]["id"] if r["files"] else None
+
+
+def _folder(s, name, parent=None):
+    meta = {"name": name, "mimeType": FOLDER_MIME}
+    if parent:
+        meta["parents"] = [parent]
+    return _ok(s.post(API, json=meta, params={"fields": "id"}))["id"]
+
+
+def _root(s):
+    ids = json.loads(FOLDERS.read_text()) if FOLDERS.exists() else {}
+    fid = ids.get(ROOT_NAME)
+    if fid:
+        r = s.get(f"{API}/{fid}", params={"fields": "id,trashed"})
+        if r.status_code == 200 and not r.json().get("trashed"):
+            return fid
+    fid = _folder(s, ROOT_NAME)
+    ids[ROOT_NAME] = fid
+    _write_private(FOLDERS, json.dumps(ids, indent=1))
+    print(f"Created '{ROOT_NAME}' in My Drive (move it into your SATY folder).")
+    return fid
+
+
+def _upload_file(s, path: Path, parent: str):
+    is_md = path.suffix.lower() == ".md"
+    name = path.stem if is_md else path.name
+    if _find(s, name, parent):
+        print(f"  skip (already there): {name}")
+        return
+    meta = {"name": name, "parents": [parent]}
+    media_type = "text/markdown" if is_md else (
+        mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+    if is_md:
+        meta["mimeType"] = DOC_MIME
+    boundary = "drive_notes_boundary"
+    body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+            f"{json.dumps(meta)}\r\n--{boundary}\r\nContent-Type: {media_type}\r\n\r\n"
+            ).encode() + path.read_bytes() + f"\r\n--{boundary}--".encode()
+    r = s.post(UPLOAD, params={"uploadType": "multipart", "fields": "id"}, data=body,
+               headers={"Content-Type": f"multipart/related; boundary={boundary}"})
+    if r.status_code >= 300 and is_md:       # markdown import refused -> plain text
+        meta.pop("mimeType")
+        return _upload_file_plain(s, path, parent, meta)
+    _ok(r)
+    print(f"  uploaded: {name}{' (Google Doc)' if is_md else ''}")
+
+
+def _upload_file_plain(s, path, parent, meta):
+    boundary = "drive_notes_boundary"
+    meta["name"] = path.name
+    body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+            f"{json.dumps(meta)}\r\n--{boundary}\r\nContent-Type: text/plain\r\n\r\n"
+            ).encode() + path.read_bytes() + f"\r\n--{boundary}--".encode()
+    _ok(s.post(UPLOAD, params={"uploadType": "multipart", "fields": "id"}, data=body,
+               headers={"Content-Type": f"multipart/related; boundary={boundary}"}))
+    print(f"  uploaded: {path.name} (plain text)")
+
+
+def upload(src: str):
+    src_p = Path(src).expanduser()
+    if not src_p.is_dir():
+        sys.exit(f"Not a folder: {src_p}")
+    s = _session()
+    root = _root(s)
+
+    def walk(d: Path, parent: str):
+        for p in sorted(d.iterdir()):
+            if p.name.startswith("."):
+                continue
+            if p.is_dir():
+                sub = _find(s, p.name, parent) or _folder(s, p.name, parent)
+                print(f" {p.name}/")
+                walk(p, sub)
+            else:
+                _upload_file(s, p, parent)
+
+    day = _find(s, src_p.name, root) or _folder(s, src_p.name, root)
+    print(f"{ROOT_NAME}/{src_p.name}/")
+    walk(src_p, day)
+    print("Done.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "login":
+        login()
+    elif len(sys.argv) >= 3 and sys.argv[1] == "upload":
+        upload(sys.argv[2])
+    else:
+        sys.exit(__doc__)
