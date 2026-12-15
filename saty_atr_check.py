@@ -20,6 +20,12 @@ import saty_levels as sl
 
 def main():
     day = date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else date.today()
+    try:                                  # cron sources .env for the bot; do it here
+        from pathlib import Path
+        from dotenv import load_dotenv
+        load_dotenv(Path(__file__).resolve().parent / ".env")
+    except ImportError:
+        pass
     import saty_bot
     mkt = saty_bot.Market()
     raw = mkt.candles("$SPX", minutes=None, days=0)
