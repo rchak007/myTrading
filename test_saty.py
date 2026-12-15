@@ -667,7 +667,8 @@ def test_manual_entry_refused_while_in_a_trade():
 
 
 def test_no_order_endpoint_anywhere():
-    for f in ("saty_bot.py", "saty_engine.py", "saty_levels.py", "saty_atr_check.py"):
+    for f in ("saty_bot.py", "saty_engine.py", "saty_levels.py", "saty_atr_check.py",
+              "saty_es_check.py"):
         src = open(f).read()
         for bad in ("place_order", "order_place", "replace_order", "cancel_order"):
             assert bad not in src, f"{f} mentions {bad}"
