@@ -565,15 +565,18 @@ the trigger and the 61.8% limit, marks every new setup with ▲ CALL / ▼ PUT s
 a morning setup is still visible in the afternoon, and adds a "Last setup" row.
 The box alone only ever answers "is there a setup **now**".
 A marker = setup ARMED; the entry is still the pullback to the 8 EMA.
+2026-12-15: **Long-term** mode added (yearly ATR, like Saty's ATR Levels).
+It needs 15+ yearly bars; on newer tickers (e.g. ENS, listed 2021) the table
+says so instead of showing NaN — Saty's own indicator shows NaN there too.
 
 ```pine
 //@version=5
 indicator("SATY Check v2 - stack / fan / ATR used / setups", overlay = true)
-mode    = input.string("Day", "ATR mode", options = ["Day", "Multiday", "Swing", "Position"])
+mode    = input.string("Day", "ATR mode", options = ["Day", "Multiday", "Swing", "Position", "Long-term"])
 minFan  = input.float(3.0,  "Min fan (% of ATR)")
 maxUsed = input.float(70.0, "Max ATR used (%)")
 tz      = input.string("America/Los_Angeles", "Time zone for 'Last setup'")
-tf = mode == "Day" ? "D" : mode == "Multiday" ? "W" : mode == "Swing" ? "M" : "3M"
+tf = mode == "Day" ? "D" : mode == "Multiday" ? "W" : mode == "Swing" ? "M" : mode == "Position" ? "3M" : "12M"
 
 atr = request.security(syminfo.tickerid, tf, ta.atr(14)[1], lookahead = barmerge.lookahead_on)
 pc  = request.security(syminfo.tickerid, tf, close[1],      lookahead = barmerge.lookahead_on)
@@ -617,7 +620,10 @@ if newCall or newPut
 
 i = barstate.isrealtime and not barstate.isconfirmed ? 1 : 0
 var table t = table.new(position.bottom_right, 2, 5, border_width = 1)
-if barstate.islast
+if barstate.islast and na(atr)
+    table.cell(t, 0, 0, "ATR (" + mode + ")", text_color = color.white, bgcolor = color.gray)
+    table.cell(t, 1, 0, "not enough history (needs 15 " + (mode == "Long-term" ? "years" : "periods") + ")", text_color = color.white, bgcolor = color.orange)
+else if barstate.islast
     sideNow = callSetup[i] ? "CALL OK" : putSetup[i] ? "PUT OK" : "NO SETUP"
     table.cell(t, 0, 0, "Stacked (3 bars)", text_color = color.white, bgcolor = color.gray)
     table.cell(t, 1, 0, "Bull " + str.tostring(bullN[i]) + "/3  Bear " + str.tostring(bearN[i]) + "/3", text_color = color.white, bgcolor = (bullN[i] == 3 or bearN[i] == 3) ? color.green : color.red)
@@ -628,7 +634,7 @@ if barstate.islast
     table.cell(t, 0, 3, "Verdict (last closed bar)", text_color = color.white, bgcolor = color.gray)
     table.cell(t, 1, 3, sideNow, text_color = color.white, bgcolor = sideNow == "NO SETUP" ? color.red : color.green)
     table.cell(t, 0, 4, "Last setup", text_color = color.white, bgcolor = color.gray)
-    table.cell(t, 1, 4, na(lastT) ? "none this period" : lastSide + " " + str.format_time(lastT, mode == "Day" ? "HH:mm" : "MMM dd", tz), text_color = color.white, bgcolor = na(lastT) ? color.gray : (lastSide == "CALL" ? color.green : color.red))
+    table.cell(t, 1, 4, na(lastT) ? "none this period" : lastSide + " " + str.format_time(lastT, mode == "Day" ? "HH:mm" : mode == "Long-term" ? "MMM dd yyyy" : "MMM dd", tz), text_color = color.white, bgcolor = na(lastT) ? color.gray : (lastSide == "CALL" ? color.green : color.red))
 ```
 
 ## Appendix B — where it lives in the code
