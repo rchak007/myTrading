@@ -13,11 +13,14 @@ Files stay OUT of the public repo. Secrets live only on Pi 2:
 
     .venv/bin/python drive_notes.py login            # once (and if it expires)
     .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14
+    .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14 --replace
 
 `upload` puts the folder under "SATY-NOTES/<folder name>/" in My Drive
 (the user can move SATY-NOTES into any folder; access follows it). Markdown
 files become Google Docs; everything else is uploaded as is. A file whose
-name is already there is skipped, so re-running is safe.
+name is already there is skipped, so re-running is safe; with --replace,
+an existing file of the same name is moved to Drive's trash and uploaded
+again (to update a notes doc).
 
 The OAuth app is in Google's "Testing" mode, so the sign-in expires after
 7 days; `upload` then says to run `login` again. Never prints a secret.
@@ -114,12 +117,16 @@ def _root(s):
     return fid
 
 
-def _upload_file(s, path: Path, parent: str):
+def _upload_file(s, path: Path, parent: str, replace: bool = False):
     is_md = path.suffix.lower() == ".md"
     name = path.stem if is_md else path.name
-    if _find(s, name, parent):
+    old = _find(s, name, parent)
+    if old and not replace:
         print(f"  skip (already there): {name}")
         return
+    if old:
+        _ok(s.patch(f"{API}/{old}", json={"trashed": True}, params={"fields": "id"}))
+        print(f"  old copy moved to trash: {name}")
     meta = {"name": name, "parents": [parent]}
     media_type = "text/markdown" if is_md else (
         mimetypes.guess_type(path.name)[0] or "application/octet-stream")
@@ -149,7 +156,7 @@ def _upload_file_plain(s, path, parent, meta):
     print(f"  uploaded: {path.name} (plain text)")
 
 
-def upload(src: str):
+def upload(src: str, replace: bool = False):
     src_p = Path(src).expanduser()
     if not src_p.is_dir():
         sys.exit(f"Not a folder: {src_p}")
@@ -165,7 +172,7 @@ def upload(src: str):
                 print(f" {p.name}/")
                 walk(p, sub)
             else:
-                _upload_file(s, p, parent)
+                _upload_file(s, p, parent, replace)
 
     day = _find(s, src_p.name, root) or _folder(s, src_p.name, root)
     print(f"{ROOT_NAME}/{src_p.name}/")
@@ -177,6 +184,6 @@ if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "login":
         login()
     elif len(sys.argv) >= 3 and sys.argv[1] == "upload":
-        upload(sys.argv[2])
+        upload(sys.argv[2], replace="--replace" in sys.argv[3:])
     else:
         sys.exit(__doc__)
