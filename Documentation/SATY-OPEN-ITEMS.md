@@ -221,9 +221,93 @@ Holding lines. 12/14 replay on Yahoo 1-min data: exit 10:09 ET ≈ SPX 7110
 instead of 10:14 ≈ 7104. Not built yet: H21 / Multiday trigger context, #2
 short-leash timer, #3 PO-extreme entry, #5 scale at resistance, Phase C/E.
 
+### ❓ DECIDE — the breakeven stop fired at a loss (seen 2026-12-15, 3-min bot)
+Two of three PUTs were closed by the lower-high rule (#1 above) at a loss,
+while the 48 EMA technical stop was never hit and SPX later fell ~25 pts
+below both entries:
+
+| Trade (ET) | Entry SPX | Exit | P&L | 48 EMA hit? |
+|---|---|---|---|---|
+| 6955P 10:48 | 6,955.17 | 1st higher low 6,957.46 at 11:21 → "breakeven" at once, SPX 6,967.75 | −$795 | No (max close 6,972.88 vs EMA ~6,978) |
+| 6950P 11:42 | 6,947.89 | 1st higher low 6,946.29 at 11:48 → "breakeven" at once, SPX 6,954.76 | −$395 | No (max close 6,963 vs EMA ~6,971) |
+| 6955P 12:03 | 6,954.25 | lower lows → held | in profit ~25 pts by 12:57 | — |
+
+**Flaw:** a swing is confirmed one bar late; by then SPX was already past
+entry, so "stop to breakeven" = sell now at a loss. With 1 contract (half
+size, PPI day) there is no half to sell, so the whole position went.
+On 12/14 the same rule saved ~$1,000. One day each — not enough to judge.
+
+**Options (user to choose; suggested 1 + 3):**
+1. Move to breakeven only if SPX is still on the profitable side of entry.
+2. Only the 2nd lower high counts; the 1st is just logged.
+3. Arm the lower-high rule only after the trade has made progress (e.g.
+   reached Golden Gate); before that only the 48 EMA / prev-close stops.
+4. Keep as is, collect more days.
+(Hand check: 1 or 2 alone would not have changed 12/15 — the 2nd higher
+low came ~11:33 and ~12:03 ET at about the same loss. 3 would have kept
+both trades.)
+
+### 🔍 RUN — does Schwab give ES (S&P 500 futures) overnight bars? (raised 2026-12-15)
+Saty's overnight supply / demand / pivot is the full overnight session.
+Schwab's SPY extended hours cover only 4-8 PM and 7-9:30 AM ET, so the
+bot's "overnight" high/low is really the pre-market. ES trades ~6 PM-5 PM.
+- **Pi 1:** `cd ~/github/myTrading && git pull && .venv/bin/python saty_es_check.py 2026-12-15`
+  (read-only: quotes + price history for /ES, /ESZ26, /ESH27; hours
+  covered; overnight high/low converted to SPX via the 4 PM basis, next to
+  the SPY numbers).
+- If ES works: switch the Context step to ES. If not: label it
+  "pre-market" and accept the gap.
+
+### 💡 PLAN — shadow context at every trigger (raised 2026-12-15) — AFTER the ES check
+Turn the log-only context into rules that are **written, not enforced**:
+at each trigger the bot says "context would PASS / BLOCK" and why. After
+1-2 weeks, compare with results and switch on only what earned it.
+Candidate rules (our reading of Saty's notes, not his exact words):
+
+| Rule | CALL | PUT |
+|---|---|---|
+| Room | skip if supply (overnight high, prior-day high) is less than halfway to 61.8% | mirror, with demand below |
+| VWAP side | only above VWAP | only below VWAP |
+| VIX | skip if VIX rising vs open (or above the key level) | skip if VIX falling vs open |
+| Scale | sell half at the first supply level | sell half at the first demand level |
+| H21 | above the hourly 21 EMA | below it |
+| Hourly ribbon | stacked up / compression flagged | stacked down / compression flagged |
+| Entry quality | no 3-min evening star; PO extreme → wait for the 13-21 zone | mirror (morning star) |
+
+12/15 check: all three PUTs would have passed (below VWAP, VIX rising,
+demand already broken) — today's losses were the stop, not the context.
+Supersedes the 12/13 "higher-timeframe filter" idea below.
+
+### ❓ ASK SATY — two definitions the bot needs (raised 2026-12-15)
+His 12/14 entry (~9:35 ET, before the drive) leaned on things we have data
+for but no exact definition of:
+1. **"Overnight pivot"** — how does he pick it? (a swing in the overnight
+   session? the overnight midpoint? a volume level?)
+2. **"VIX key level"** (24 on 12/14) — how is it chosen each day?
+Also not copyable as a rule: entering inside the trigger box in
+anticipation — that's his experience; the bot waits for the trigger.
+
+### 💡 IDEA — shadow strike near the next level (raised 2026-12-15) — user undecided
+Saty picks out-of-the-money strikes near a level before the open (12/14:
+7140c just under 61.8% 7,145.86; 7040p near the put trigger). The bot buys
+the nearest $5 (at the money; 12/14: 7120c). OTM = cheaper, bigger %, but
+needs the move to reach the level and decays fast in a stall. Schwab has
+no option price history, so this can't be replayed — only recorded: at
+each entry also quote the level strike and track its P&L in parallel
+(no trade). No "game plan" email line (user: not needed).
+
+### 🔁 ROUTINE — compare with Saty's posts daily (raised 2026-12-15)
+User pastes his notes / entries; we line up bot vs Saty vs the shadow
+context for the same minutes. Notes stay in ~/SATY-NOTES + Drive; only
+distilled lessons come to this repo.
+
+### 🐞 SMALL — email rule text on the new steps (seen 2026-12-15)
+The "Context" row (step 3) shows the News rule text and "Context at entry"
+(step 15) shows the Paper-buy rule text. Numbers are right; labels only.
+
 ### ✅ FIXED 2026-12-15 — SPX bot's DAY ATR was ~5% low vs TradingView (found 2026-12-14)
 
-**Cause (saty_atr_check.py on Pi 1):** Schwab's $SPX daily history held a fake bar for **Sunday 2026-12-06** (high = low = close = Friday's close, true range 0). Inside the 14-bar ATR it pulled 128.95 down to 122.51 — reproduced exactly. Yahoo, TradingView and thinkorswim have no such bar; every real bar matched Yahoo to the cent. **Fix:** `saty_levels.drop_phantom_bars` (weekend-dated or high == low bars) runs in `atr_levels` and on every daily fetch in `Market.candles`, so the prior-day high/low and VIX daily are clean too. Test: `test_schwab_fake_sunday_bar_is_dropped_from_the_atr`. Saty's Discord mentioned a "Sunday issue" around then — likely the same thing on the data side.
+**Cause (saty_atr_check.py on Pi 1):** Schwab's $SPX daily history held a fake bar for **Sunday 2026-12-06** (high = low = close = Friday's close, true range 0). Inside the 14-bar ATR it pulled 128.95 down to 122.51 — reproduced exactly. Yahoo, TradingView and thinkorswim have no such bar; every real bar matched Yahoo to the cent. **Affected:** every session from 12/7 until the fix reached Pi 1 (12/16 open) — the bot's levels were too tight (12/15: bot 123.97 vs TradingView 129.95). Keep that in mind when reviewing those trades. **Fix:** `saty_levels.drop_phantom_bars` (weekend-dated or high == low bars) runs in `atr_levels` and on every daily fetch in `Market.candles`, so the prior-day high/low and VIX daily are clean too. Test: `test_schwab_fake_sunday_bar_is_dropped_from_the_atr`. Saty's Discord mentioned a "Sunday issue" around then — likely the same thing on the data side.
 
 Original notes:
 On 2026-12-14 the bot's levels used ATR **122.51** (trigger 7,095.08, 61.8%
@@ -307,7 +391,8 @@ changing anything.
 ### 💡 IDEA — higher-timeframe filter for the SPX bots (raised 2026-12-13)
 Saty: intraday charts go up to 1 hour. Some traders take a 3-min CALL only
 if the 1-hour ribbon is also stacked up. Ask if Saty does this; test on
-replays first.
+replays first. **2026-12-15:** he does (H21, "hourly compression" in his
+12/14 notes) — folded into "shadow context at every trigger" above.
 
 ### 💡 IDEA — SPX / SPY as market context for every stock read (raised 2026-12-13)
 Chakravarti: *"maybe we should use the SPX as a guidance too ... if SPX is
