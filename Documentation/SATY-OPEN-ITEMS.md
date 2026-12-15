@@ -197,6 +197,21 @@ Heatseeker, MenthorQ, GEXBot — all paid. A free rough version: open interest
 by strike from the Schwab SPXW chain we already pull ("walls" near the
 targets). Log only, if ever.
 
+### 🐞 OPEN — SPX bot's DAY ATR is ~5% low vs TradingView (found 2026-12-14) — user to run the check on Pi 1
+On 2026-12-14 the bot's levels used ATR **122.51** (trigger 7,095.08, 61.8%
+7,141.88, +1 ATR 7,188.68). TradingView showed **128.95** (trigger 7,096.60,
+61.8% 7,145.86, +1 ATR 7,195.12), and Yahoo daily bars give exactly 128.95 with
+the bot's own formula. Prev close matches (7,066.17), so only the ATR differs.
+- Ruled out on Pi 2: a missing day, short history, formula (H-L only = 111.95).
+  Most likely one or more Schwab `$SPX` daily bars differ.
+- **Next step (Pi 1):**
+  `cd ~/github/myTrading && git pull && .venv/bin/python saty_atr_check.py 2026-12-14`
+  and paste the output; it lines up Schwab vs Yahoo bar by bar.
+- **Also check thinkorswim desktop:** Saty_ATR_Levels on SPX, Day mode —
+  ~128.95 means Schwab's API bars differ from its own charts; ~122.5 means
+  Schwab's data differs from TradingView's.
+- Then decide which source the bot should match.
+
 ### 🐞 OPEN — POSITION-mode ATR is ~5% off (found 2026-12-13) — DON'T BUILD YET
 The sheet loads 5 years of daily bars. The quarterly ATR (14 quarters, Wilder
 average) needs decades of history to settle. SPX, Dec 11 2026, our own code:
