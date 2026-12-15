@@ -28,7 +28,16 @@ def main():
         pass
     import saty_bot
     mkt = saty_bot.Market()
-    raw = mkt.candles("$SPX", minutes=None, days=0)
+    raw = []
+    for attempt in range(4):              # Schwab price history times out now and then
+        raw = mkt.candles("$SPX", minutes=None, days=0)
+        if raw:
+            break
+        print(f"(no bars from Schwab, try {attempt + 1}/4 - retrying in 5 s)")
+        import time
+        time.sleep(5)
+    if not raw:
+        sys.exit("Schwab sent no daily bars after 4 tries - run it again in a minute.")
     daily = [b for b in raw if b["t"].date() < day]
     lv = sl.atr_levels(daily)
     print(f"Schwab: {len(raw)} daily bars, {len(daily)} before {day}; "
