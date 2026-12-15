@@ -2067,3 +2067,11 @@ is the right call, but it leaves a genuinely naked SoFi call invisible.
 
 No fix proposed. SoFi has no API worth the name. Noted so it is a known
 limit rather than a surprise.
+
+---
+
+## 11. SATY — moved to its own file
+
+All Saty open items (SPX 0DTE bots, swing read, market internals, questions
+for the mentor) now live in **`Documentation/SATY-OPEN-ITEMS.md`** (moved
+2026-12-11). Knowledge and glossary: `Documentation/SATY-KNOWLEDGE.md`.
