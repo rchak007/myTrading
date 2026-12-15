@@ -557,6 +557,37 @@ trade would have done each day, to study it before ever trying it.
 
 ---
 
+## Daily notes
+
+Saty's day-by-day notes and replies (with his screenshots) are kept OUT of
+this public repo: Google Drive `myDev/myTrading/SATY/NOTES/`, and a local
+copy on Pi 2 in `~/SATY-NOTES/<date>/`. Only the distilled lessons for the
+bot go here and in SATY-OPEN-ITEMS.md.
+
+### Lessons from 12/14/26 (his reply to our 3-min paper trade + his #notes)
+1. Our pullback entry (9:51 ET) was "acceptable", but on a short leash: it
+   had to make a higher high over the opening drive.
+2. Exits are structural: 1st lower high → stop to breakeven and/or scale;
+   2nd lower high → out. On 12/14 that exits ~SPX 7112–7114 (~10:10 ET)
+   instead of our 7104 stop.
+3. Don't buy far above the ribbon (a 3-min evening star at the top of the
+   drive was the warning).
+4. A very large 3-min Phase Oscillator reading (well above +100) usually
+   leads to a deeper pullback, to the 13–21 EMA zone, not the 8.
+5. Context the bot doesn't have yet: overnight supply / overnight pivot
+   (SPY with extended hours), prior day's high/low, pre-market support,
+   VWAP, the hourly 21 EMA, the Multiday trigger, VIX against a key level.
+6. He scales out at resistance (GG open, prior day's high, overnight
+   supply), not only at 61.8%.
+7. Mean reversion is its own setup: 3-min PO extreme at resistance, wait
+   for the 1-min ribbon to roll over, target VWAP / the ribbon.
+8. Pre-market he names one call and one put strike (12/14: 7140c near the
+   61.8% target, 7040p near the put trigger) and two if-then scenarios.
+9. His thinkorswim shows Daily ATR 128.95 on 12/14, same as TradingView,
+   so the bot's 122.51 is the outlier (see the Day ATR open item).
+
+---
+
 ## Appendix A — SATY Check v2 (TradingView Pine script)
 
 Paste into Pine Editor → Save → Add to chart. Set **ATR mode** per layout.

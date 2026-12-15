@@ -197,6 +197,22 @@ Heatseeker, MenthorQ, GEXBot — all paid. A free rough version: open interest
 by strike from the Schwab SPXW chain we already pull ("walls" near the
 targets). Log only, if ever.
 
+### 💡 IDEA — Saty's 12/14 lessons for the bot (raised 2026-12-15) — DON'T BUILD YET
+From his reply to our paper trade (details: SATY-KNOWLEDGE.md "Lessons from
+12/14/26"). Candidate rules, user to choose:
+1. **Lower-high exit**: after entry, track swing highs (calls; lows for
+   puts). 1st lower high → stop to breakeven / sell half; 2nd → exit.
+2. **Higher-high requirement**: a pullback entry must make a new high over
+   the opening drive, or it is cut early.
+3. **PO extreme → deeper pullback**: if the 3-min PO went well above +100
+   (below −100 for puts), wait for the 13–21 EMA zone, not the 8.
+4. **Context lines in the emails** (log only first): overnight high/low
+   (SPY extended hours), prior day's high/low, VWAP, hourly 21 EMA,
+   Multiday trigger, VIX vs a key level.
+5. **Scale at resistance** (prior day's high, overnight supply) as well as
+   61.8%.
+Already done from this day: technical 48 EMA stop (2026-12-15).
+
 ### 🐞 OPEN — SPX bot's DAY ATR is ~5% low vs TradingView (found 2026-12-14) — user to run the check on Pi 1
 On 2026-12-14 the bot's levels used ATR **122.51** (trigger 7,095.08, 61.8%
 7,141.88, +1 ATR 7,188.68). TradingView showed **128.95** (trigger 7,096.60,
