@@ -16,6 +16,7 @@ Files stay OUT of the public repo. Secrets live only on Pi 2:
     .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14 --replace
     .venv/bin/python drive_notes.py mkdir VIDEOS          # another top folder
     .venv/bin/python drive_notes.py upload ~/SATY-LESSONS/01-vix-pivot --root LESSONS
+    .venv/bin/python drive_notes.py upload ~/SATY-KNOWLEDGE/topic.md --root KNOWLEDGE
 
 `upload` puts the folder under "SATY-NOTES/<folder name>/" (or --root NAME:
 "NAME/<folder name>/", e.g. VIDEOS or LESSONS) in My Drive
@@ -161,6 +162,12 @@ def _upload_file_plain(s, path, parent, meta):
 
 def upload(src: str, replace: bool = False, root_name: str = ROOT_NAME):
     src_p = Path(src).expanduser()
+    if src_p.is_file():                  # a single file goes straight into the root
+        s = _session()
+        print(f"{root_name}/")
+        _upload_file(s, src_p, _root(s, root_name), replace)
+        print("Done.")
+        return
     if not src_p.is_dir():
         sys.exit(f"Not a folder: {src_p}")
     s = _session()
