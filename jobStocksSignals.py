@@ -485,7 +485,7 @@ def main(no_push: bool = False):
     except Exception as e:
         log(f"⚠️  HHLL merge failed (continuing without it): {e}")
 
-    # ── 3b2. SATY swing read (Swing mode levels on the daily chart) ─────────
+    # ── 3b2. SATY swing read (Swing mode levels on the 1-hour chart) ─────────
     # Wrapped like HHLL: an addition to the picture must never cost the job.
     try:
         from saty_swing import attach_saty_columns

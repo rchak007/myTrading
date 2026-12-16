@@ -12,19 +12,25 @@ def _df(closes, wick=1.0):
                          "Close": closes}, index=idx)
 
 
+def _ev(df, **kw):
+    """Swing reads 1-hour bars since 2026-12-16; the test bars stand in."""
+    return ss.evaluate(df, chart=ss._bars(df), **kw)
+
+
 def test_flat_market_waits_inside_the_box():
-    r = ss.evaluate(_df([100.0] * 700))
+    r = _ev(_df([100.0] * 700))
     assert r["Saty_State"] == "WAIT" and r["Saty_Side"] == ""
 
 
 def test_steady_uptrend_is_a_call_that_waits_for_the_pullback():
-    r = ss.evaluate(_df([100 * 1.004 ** i for i in range(700)]))
+    r = _ev(_df([100 * 1.004 ** i for i in range(700)]))
     assert r["Saty_Side"] == "CALL" and r["Saty_State"] == "SETUP"
     assert "8 EMA" in r["Saty_Why"]
 
 
 def test_too_little_history_is_none():
-    assert ss.evaluate(_df([100.0] * 40)) is None
+    assert _ev(_df([100.0] * 40)) is None
+    assert ss.evaluate(_df([100.0] * 700)) is None     # Swing without 1-hour bars
 
 
 def test_ready_lines_have_no_option_and_carry_the_stop():
@@ -34,7 +40,7 @@ def test_ready_lines_have_no_option_and_carry_the_stop():
            "Saty_618_Dn": 77.6, "Saty_Full_Up": 110, "Saty_Full_Dn": 70}
     lines = ss.dashboard_lines(row, "swing")
     assert not any("Option" in ln or "contract" in ln for ln in lines)
-    assert "daily close below 90" in lines[2] and "Leans UP" in lines[2]
+    assert "1-hour close below 90" in lines[2] and "Leans UP" in lines[2]
     assert ss.holding_hint(row, 0) == ""
     assert "add or buy back" in ss.holding_hint(row, 10)
     put = {**row, "Saty_Side": "PUT"}
@@ -129,7 +135,7 @@ def test_saty_trades_a_is_ticker_bcd_are_modes_ready_on_multiday_first():
     block = rows[b:names.index("— NOT READY —")]
     assert block[0][1].startswith("🟢 CALL READY")
     assert any("TTM 1h: 🔴 SQUEEZE ON" == r[1] for r in block)
-    assert any("TTM D: ⚪ no squeeze" == r[2] for r in block)
+    assert any("TTM 1h: ⚪ no squeeze" == r[2] for r in block)
     assert any("TTM W: 🟢 FIRED" == r[3] for r in block)
     assert any("You hold 10" in r[1] for r in block)       # TOTAL not doubled
     assert rows[-1][0] == "— NO READ —" and "ZZZ" in rows[-1][1]
@@ -262,7 +268,7 @@ def test_over_70pct_of_month_atr_used_is_late_not_ready():
     df = pd.DataFrame({"High": [c + 0.3 for c in closes],
                        "Low": [c - 0.3 for c in closes],
                        "Close": closes}, index=d)
-    r = ss.evaluate(df)
+    r = _ev(df)
     lv = sl.atr_levels(ss._bars(df), mode="swing", asof=d[-1].date())
     assert r["Saty_Used"] > 70, r
     if r["Saty_Side"] == "PUT" and r["Saty_State"] not in ("EXTENDED", "TRIGGER"):

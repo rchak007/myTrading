@@ -118,7 +118,7 @@ pullback. p. 24 also allows a pullback to the 8–13 or 21 EMA (we use 8 only).
 
 | Tab | What | Bars from |
 |---|---|---|
-| Dashboard + REST-DASHBOARD | SATY-MULTI-DAY (1h bars), SATY-SWING (daily), SATY-POSITION (weekly), each followed by its TTM SQUEEZE row (orange = squeeze on, green/red = fired up/down) | Schwab |
+| Dashboard + REST-DASHBOARD | SATY-MULTI-DAY (1h bars), SATY-SWING (1h bars since 2026-12-16; was daily), SATY-POSITION (weekly), each followed by its TTM SQUEEZE row (orange = squeeze on, green/red = fired up/down) | Schwab |
 | **SATY-Trades** | From row 52 (rows 1–51 are yours): A = ticker, B = MULTI-DAY, C = SWING, D = POSITION, TTM line under each; MULTI-DAY READY on top | Schwab |
 | **SATY-Crypto** | Same layout for every crypto name in app.py | Yahoo (UTC days, 1h bars) |
 

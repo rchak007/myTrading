@@ -10,11 +10,15 @@ a CALL or PUT". 2026-12-12: *"on dashboard do SATY-MULTI-DAY, SATY-SWING,
 SATY-POSITION all the 3 ones ... have TTD Squeeze row for MULTI DAY ... etc.
 SATY-DAY does not make sense as its intra day"*, and *"i dont need any options
 related data"* — so no option contract is looked up any more.
+2026-12-16: *"change the Swing mode to Hourly chart bars ... Swing-hourly. as i
+saw one of Saty videos. this is just informational anyway"* — Swing now reads
+the same 1-hour bars as Multi-day (Saty's chart for Swing: 1h).
 
     mode       levels from                   chart bars (ribbon, trigger, TTM)
     MULTI-DAY  last week's close, weekly ATR   1-hour (Schwab 30-min rolled up,
                                                regular hours, 9:30 10:30 ...)
-    SWING      last month's close, monthly ATR daily
+    SWING      last month's close, monthly ATR 1-hour (same bars as Multi-day;
+                                               daily until 2026-12-16)
     POSITION   last quarter's close, quarterly weekly (built from daily)
                ATR
 
@@ -55,7 +59,7 @@ MODE_INFO = {
     "multiday": {"label": "SATY-MULTI-DAY", "bar": "1-hour", "short": "1h",
                  "period": "week", "anchor": "last week's close",
                  "pfx": "SatyMD_", "ttm": "TTMMD_", "code": "W"},
-    "swing":    {"label": "SATY-SWING", "bar": "daily", "short": "D",
+    "swing":    {"label": "SATY-SWING", "bar": "1-hour", "short": "1h",
                  "period": "month", "anchor": "last month's close",
                  "pfx": "Saty_", "ttm": "TTM_", "code": "M"},
     "position": {"label": "SATY-POSITION", "bar": "weekly", "short": "W",
@@ -131,15 +135,14 @@ def weekly(daily: list[dict], now=None, crypto: bool = False) -> list[dict]:
 def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = None,
              now=None, crypto: bool = False) -> dict | None:
     """One ticker's state in one mode. `df` = COMPLETED daily bars (levels,
-    and the chart for Swing / Position); `chart` = the 1-hour bars for
-    Multi-day. None without enough history. Keys carry the mode's prefix."""
+    and the weekly chart for Position); `chart` = the 1-hour bars for
+    Multi-day and Swing. None without enough history. Keys carry the mode's
+    prefix."""
     info = MODE_INFO[mode]
     P = info["pfx"]
     df = df.dropna(subset=["High", "Low", "Close"])
     daily = _bars(df)
-    if mode == "swing":
-        chart = daily
-    elif mode == "position":
+    if mode == "position":
         chart = weekly(daily, now, crypto)
     if not chart or len(chart) < 51 or len(daily) < 30:
         return None
@@ -155,8 +158,9 @@ def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = N
 
     L, atr, pc = lv["levels"], lv["atr"], lv["prev_close"]
     c, lo, hi = last["close"], last["low"], last["high"]
-    stamp = (f"{last['t']:%Y-%m-%d %H:%M} ET" if mode == "multiday" and not crypto
-             else f"{last['t']:%Y-%m-%d %H:%M} UTC" if mode == "multiday"
+    hourly = mode in ("multiday", "swing")
+    stamp = (f"{last['t']:%Y-%m-%d %H:%M} ET" if hourly and not crypto
+             else f"{last['t']:%Y-%m-%d %H:%M} UTC" if hourly
              else str(asof))
     out = {P + "Close": _r(c), P + "PC": _r(pc), P + "ATR": _r(atr),
            P + "Trig_Up": _r(L["trigger"][0]), P + "Trig_Dn": _r(L["trigger"][1]),
@@ -165,9 +169,9 @@ def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = N
            P + "EMA8": _r(rib["ema8"]), P + "Asof": stamp, P + "Side": ""}
 
     # ATR used = this period's high-low so far / the period's ATR — Saty's
-    # "<Mode> Range ... is N% of ATR". 1-hour bars for the week (they include
-    # today), daily bars for the month / quarter.
-    src = chart if mode == "multiday" else daily
+    # "<Mode> Range ... is N% of ATR". 1-hour bars for the week / month (they
+    # include today; 60 days of them cover the month), daily for the quarter.
+    src = chart if hourly else daily
     key = sl._period_key(asof, info["code"])
     cur = [b for b in src if sl._period_key(b["t"].date(), info["code"]) == key]
     used = ((max(b["high"] for b in cur) - min(b["low"] for b in cur)) / atr
@@ -402,7 +406,7 @@ def fetch_crypto_daily(tickers, log=print, now=None) -> dict[str, pd.DataFrame]:
     return out
 
 
-# ── 1-hour bars for MULTI-DAY ───────────────────────────────────────────
+# ── 1-hour bars for MULTI-DAY and SWING ───────────────────────────────────────────
 # Schwab has no 60-minute frequency (1, 5, 10, 15, 30), so 30-minute bars are
 # rolled up into TradingView's regular-hours hours: 9:30, 10:30 ... 15:30
 # (the last one is half an hour). Cached per ticker and refetched only once a
@@ -600,11 +604,11 @@ def table_from(data: dict, log=print, hourly: dict | None = None, now=None,
             # TTM Squeeze on the same chart bars. Its own try: a squeeze
             # failure must not cost the SATY read, nor the reverse.
             try:
-                if mode == "multiday":
+                if mode in ("multiday", "swing"):
                     chart = hourly.get(t)
                 elif df is not None and len(df):
                     d = _bars(df.dropna(subset=["High", "Low", "Close"]))
-                    chart = d if mode == "swing" else weekly(d, now, crypto)
+                    chart = weekly(d, now, crypto)
                 sq = ttm_squeeze.columns(chart or [], info["bar"])
                 row.update({info["ttm"] + k[len("TTM_"):]: v for k, v in sq.items()})
             except Exception as e:                      # noqa: BLE001
@@ -621,7 +625,7 @@ def compute_crypto_table(tickers, log=print) -> pd.DataFrame:
     try:
         hourly = fetch_crypto_hourly(tickers, log=log)
     except Exception as e:                               # noqa: BLE001
-        log(f"  SATY crypto: 1-hour bars failed ({type(e).__name__}) — no MULTI-DAY")
+        log(f"  SATY crypto: 1-hour bars failed ({type(e).__name__}) — no MULTI-DAY / SWING")
         hourly = {}
     return table_from(daily, log=log, hourly=hourly, now=now, crypto=True)
 
@@ -632,7 +636,7 @@ def compute_table(tickers, log=print, client=None) -> pd.DataFrame:
     try:
         hourly = fetch_hourly_many(tickers, log=log, client=client, now=now)
     except Exception as e:                               # noqa: BLE001
-        log(f"  SATY: 1-hour bars failed ({type(e).__name__}) — no MULTI-DAY this cycle")
+        log(f"  SATY: 1-hour bars failed ({type(e).__name__}) — no MULTI-DAY / SWING this cycle")
         hourly = {}
     return table_from(daily, log=log, hourly=hourly, now=now)
 

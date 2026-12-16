@@ -68,7 +68,8 @@ def test_signals_table_carries_ttm_even_without_a_swing_read():
     df = pd.DataFrame({"High": [c + 1 for c in closes], "Low": [c - 1 for c in closes],
                        "Close": closes},
                       index=pd.date_range("2026-01-01", periods=50, freq="B"))
-    tab = saty_swing.table_from({"XYZ": df}, log=lambda *_: None)
+    tab = saty_swing.table_from({"XYZ": df}, log=lambda *_: None,
+                                hourly={"XYZ": saty_swing._bars(df)})   # Swing = 1h
     assert len(tab) == 1
     row = tab.iloc[0]
     assert pd.isna(row["Saty_State"])
@@ -92,7 +93,7 @@ def test_dashboard_row_is_labelled_and_painted_by_state():
     osh._ttm_row(add, marks, "AAA", sig, "swing")
     osh._ttm_row(add, marks, "BBB", sig, "swing")
     osh._ttm_row(add, marks, "ZZZ", sig, "swing")  # no row: nothing written
-    assert rows[0][1] == "TTM SQUEEZE · D" and "SQUEEZE ON" in rows[0][2]
+    assert rows[0][1] == "TTM SQUEEZE · 1h" and "SQUEEZE ON" in rows[0][2]
     assert marks["ttm_on"] == [1] and marks["ttm_bear"] == [2]
     assert len(rows) == 2
 
