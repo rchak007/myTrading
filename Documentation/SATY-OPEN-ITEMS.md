@@ -418,6 +418,15 @@ still past the trigger and back on the right side of the 8 EMA. Better fills
 vs. fewer bad entries. Test both on replays (Dec 10, Dec 11 …) before
 changing anything.
 
+### ❓ CHECK IN SATY'S LESSONS — 10-min / hourly confirmation for the 3-min bot (raised 2026-12-16)
+User: *"maybe we should add 10 min higher timeframe filter too?"* — parked
+("for now"): not seen in Saty's material yet (his 12/14 notes check the
+HOURLY: H21, "hourly compression"). Look for: does he confirm a 3-min entry
+with the 10-min or 1-hour ribbon? Meanwhile the 10-min bot is a free
+comparison (3-min traded, 10-min didn't = the 10-min chart said no).
+If wanted later: log-only line at each 3-min trigger ("10-min ribbon:
+stacked up / down / chop", H21 above / below), judge after 1-2 weeks.
+
 ### 💡 IDEA — higher-timeframe filter for the SPX bots (raised 2026-12-13)
 Saty: intraday charts go up to 1 hour. Some traders take a 3-min CALL only
 if the 1-hour ribbon is also stacked up. Ask if Saty does this; test on
