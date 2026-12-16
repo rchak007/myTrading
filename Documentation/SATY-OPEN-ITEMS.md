@@ -268,6 +268,12 @@ bot's "overnight" high/low is really the pre-market. ES trades ~6 PM-5 PM.
   18:00 → 09:30, minus the 4 PM basis; SPY stays as fallback. Open
   question: Saty's "overnight" may be SPY ETH on TradingView (4 AM-8 PM),
   not ES — ask or check his chart.
+- **Saty answered (Discord, 2026-12-15):** "SPY 24H or ES is fine. I use
+  SPY." → ES is OK for the bot. Pivot / how to use the levels: "First
+  lesson in #lessons on VIX pivot. Also in the SPY plan video." He points
+  to #orientation's study plan for most questions. User is now going
+  through the videos and lessons (notes → Drive LESSONS / VIDEOS); the
+  pivot and VIX-key-level definitions should come from there.
 
 ### 💡 PLAN — shadow context at every trigger (raised 2026-12-15) — AFTER the ES check
 Turn the log-only context into rules that are **written, not enforced**:

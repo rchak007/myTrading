@@ -14,8 +14,11 @@ Files stay OUT of the public repo. Secrets live only on Pi 2:
     .venv/bin/python drive_notes.py login            # once (and if it expires)
     .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14
     .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14 --replace
+    .venv/bin/python drive_notes.py mkdir VIDEOS          # another top folder
+    .venv/bin/python drive_notes.py upload ~/SATY-LESSONS/01-vix-pivot --root LESSONS
 
-`upload` puts the folder under "SATY-NOTES/<folder name>/" in My Drive
+`upload` puts the folder under "SATY-NOTES/<folder name>/" (or --root NAME:
+"NAME/<folder name>/", e.g. VIDEOS or LESSONS) in My Drive
 (the user can move SATY-NOTES into any folder; access follows it). Markdown
 files become Google Docs; everything else is uploaded as is. A file whose
 name is already there is skipped, so re-running is safe; with --replace,
@@ -103,17 +106,17 @@ def _folder(s, name, parent=None):
     return _ok(s.post(API, json=meta, params={"fields": "id"}))["id"]
 
 
-def _root(s):
+def _root(s, name=ROOT_NAME):
     ids = json.loads(FOLDERS.read_text()) if FOLDERS.exists() else {}
-    fid = ids.get(ROOT_NAME)
+    fid = ids.get(name)
     if fid:
         r = s.get(f"{API}/{fid}", params={"fields": "id,trashed"})
         if r.status_code == 200 and not r.json().get("trashed"):
             return fid
-    fid = _folder(s, ROOT_NAME)
-    ids[ROOT_NAME] = fid
+    fid = _folder(s, name)
+    ids[name] = fid
     _write_private(FOLDERS, json.dumps(ids, indent=1))
-    print(f"Created '{ROOT_NAME}' in My Drive (move it into your SATY folder).")
+    print(f"Created '{name}' in My Drive (move it into your SATY folder).")
     return fid
 
 
@@ -156,12 +159,12 @@ def _upload_file_plain(s, path, parent, meta):
     print(f"  uploaded: {path.name} (plain text)")
 
 
-def upload(src: str, replace: bool = False):
+def upload(src: str, replace: bool = False, root_name: str = ROOT_NAME):
     src_p = Path(src).expanduser()
     if not src_p.is_dir():
         sys.exit(f"Not a folder: {src_p}")
     s = _session()
-    root = _root(s)
+    root = _root(s, root_name)
 
     def walk(d: Path, parent: str):
         for p in sorted(d.iterdir()):
@@ -175,7 +178,7 @@ def upload(src: str, replace: bool = False):
                 _upload_file(s, p, parent, replace)
 
     day = _find(s, src_p.name, root) or _folder(s, src_p.name, root)
-    print(f"{ROOT_NAME}/{src_p.name}/")
+    print(f"{root_name}/{src_p.name}/")
     walk(src_p, day)
     print("Done.")
 
@@ -183,7 +186,12 @@ def upload(src: str, replace: bool = False):
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "login":
         login()
+    elif len(sys.argv) >= 3 and sys.argv[1] == "mkdir":
+        _root(_session(), sys.argv[2])
+        print(f"'{sys.argv[2]}' is ready.")
     elif len(sys.argv) >= 3 and sys.argv[1] == "upload":
-        upload(sys.argv[2], replace="--replace" in sys.argv[3:])
+        rest = sys.argv[3:]
+        root_name = rest[rest.index("--root") + 1] if "--root" in rest[:-1] else ROOT_NAME
+        upload(sys.argv[2], replace="--replace" in rest, root_name=root_name)
     else:
         sys.exit(__doc__)
