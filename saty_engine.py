@@ -72,7 +72,14 @@ MANUAL_OPTION_STOP = 0.50   # manual trade with no technical stop in force
 # (our definition; mirror for puts). Measured against the day's extreme
 # before entry (the opening drive). 1st lower high: sell half (2+ contracts)
 # and stop to breakeven on SPX; 2nd: out.
-LOWER_HIGH_EXIT = True
+# OFF since 2026-12-16 (user: "SATY is the bible ... unless our coding is off").
+# It was: his "short leash ON THIS ONE" was about one extended 12/14 entry, but
+# the code applied it to every trade; the reference was the day's high before
+# entry (12/16: the entry bar's own high), not the opening drive; and any 3-bar
+# wiggle counted as a lower high. Cost: -$795, -$395 (12/15), -$565 (12/16)
+# on trades the 48 EMA stop would have kept. Back on only once Saty's lessons
+# define when the short leash applies and what a lower high is.
+LOWER_HIGH_EXIT = False
 LOWER_HIGH_EXIT_AFTER = 2
 PULLBACK_TOL_ATR = 0.10     # bar low within 0.10 x daily ATR of the 8 EMA
 FAN_MIN_ATR = 0.03          # 8-48 EMA gap (Pro ribbon) >= 3% of daily ATR = "fanned"

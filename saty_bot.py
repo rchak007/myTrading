@@ -372,7 +372,7 @@ STEP_RULES = {
     13: "Nearest $5 SPXW strike, expiring today",
     14: "2 contracts; 4 if the TTM Squeeze is on our side (fired ≤5 bars ago, or 3+ red dots, histogram building our way). Half size halves it",
     15: "Paper buy at the mid",
-    16: "Stops: a {bar} close through the 48 EMA (or prev close); 1st lower high (higher low for puts) = sell half + stop to breakeven, 2nd = out",
+    16: "Stops: a {bar} close through the 48 EMA (the technical stop) or back through prev close",
     17: "SPX reaches 61.8% → sell half; the rest are runners, stop to entry or better",
     18: "Runner stop only moves up: option keeps 50% of its best gain (70% after 78.6%), SPX back to 38.2% (61.8% after 78.6%), or a {bar} close through the 21 EMA. Sell the rest at ±1 ATR",
     19: "60 min in, not trimmed, not in profit → exit",

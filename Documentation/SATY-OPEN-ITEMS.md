@@ -221,7 +221,20 @@ Holding lines. 12/14 replay on Yahoo 1-min data: exit 10:09 ET ≈ SPX 7110
 instead of 10:14 ≈ 7104. Not built yet: H21 / Multiday trigger context, #2
 short-leash timer, #3 PO-extreme entry, #5 scale at resistance, Phase C/E.
 
-### ❓ DECIDE — the breakeven stop fired at a loss (seen 2026-12-15, 3-min bot)
+### ✅ DECIDED 2026-12-16 — lower-high exit switched OFF (`LOWER_HIGH_EXIT = False`)
+User: *"SATY is the bible. Unless our coding is off"* — no new rules on the
+fly. Our coding WAS off vs his 12/14 words: (1) "short leash **on this one**"
+was about one extended entry, we applied it to every trade; (2) his
+reference is the **opening drive** high, ours was the day's high before entry
+(12/16 12:06 ET: the entry bar's own high, 6,943.79); (3) any 3-bar wiggle
+counted as a lower high (12/16: 6,937.16 vs 6,935.16 / 6,935.73). 12/16 CALL
+6940: −$565 at 12:27 ET, then SPX rallied to 6,953 by 12:48 with the 48 EMA
+never closed through. Stops now = Saty's general rule: 3-min/10-min close
+through the 48 EMA, or back through prev close; 61.8% trim; time stop.
+The code and its tests stay (switched on inside the tests) for when his
+lessons define the short leash and a lower high. Options 1-4 below are moot.
+
+#### (history) the breakeven stop fired at a loss (seen 2026-12-15, 3-min bot)
 Two of three PUTs were closed by the lower-high rule (#1 above) at a loss,
 while the 48 EMA technical stop was never hit and SPX later fell ~25 pts
 below both entries:

@@ -279,6 +279,35 @@ def _feed(e, opt, h, m, hi, lo, c, e48=7300.0):
     e.on_bar(at(h, m, 20), bar(h, m, c, hi, lo, c), {**rib(c), "ema48": e48}, None, opt)
 
 
+def _lower_high_on(fn):
+    """The lower-high exit is OFF since 2026-12-16; its tests switch it on so
+    the code stays correct for when Saty's lessons say to bring it back."""
+    def run():
+        import saty_engine as se
+        old, se.LOWER_HIGH_EXIT = se.LOWER_HIGH_EXIT, True
+        try:
+            fn()
+        finally:
+            se.LOWER_HIGH_EXIT = old
+    run.__name__ = fn.__name__
+    return run
+
+
+def test_lower_high_exit_is_off_so_a_small_wiggle_does_not_stop_us():
+    """12/16 shape: a 1-2 pt lower high must not close the trade any more."""
+    import saty_engine as se
+    assert se.LOWER_HIGH_EXIT is False
+    e, opt = _in_call_trade(15.0)
+    t = e.s["trades"][0]
+    assert not any(x.get("title") == "Short leash" for x in e.s["steps"])
+    _feed(e, opt, 10, 10, 7334, 7326, 7330)
+    _feed(e, opt, 10, 20, 7335, 7327, 7331)
+    _feed(e, opt, 10, 30, 7332, 7324, 7328)
+    e.on_tick(at(10, 31), t["spx_entry"] - 0.5, opt)
+    assert t["exit"] is None and t["be_spx"] is None and e.s["phase"] == "IN_TRADE"
+
+
+@_lower_high_on
 def test_first_lower_high_sells_half_and_moves_stop_to_breakeven():
     """12/14 shape: drive high, entry on the pullback, bounces fail lower."""
     e, opt = _in_call_trade(15.0)          # entry ~10:00 at SPX 7332, 2 contracts
@@ -295,6 +324,7 @@ def test_first_lower_high_sells_half_and_moves_stop_to_breakeven():
     assert t["exit"] == 13.0 and "BREAKEVEN" in t["why"]
 
 
+@_lower_high_on
 def test_second_lower_high_exits():
     e, opt = _in_call_trade(15.0)
     t = e.s["trades"][0]
@@ -308,6 +338,7 @@ def test_second_lower_high_exits():
     assert t["exit"] is not None and "2nd LOWER HIGH" in t["why"]
 
 
+@_lower_high_on
 def test_higher_high_resets_the_leash():
     e, opt = _in_call_trade(15.0)
     t = e.s["trades"][0]
@@ -318,6 +349,7 @@ def test_higher_high_resets_the_leash():
     assert any(x.get("title") == "Swing" for x in e.s["steps"])
 
 
+@_lower_high_on
 def test_put_mirror_uses_higher_lows():
     e = fresh()
     e.on_tick(at(9, 45, 5), 7280.0)
