@@ -359,7 +359,7 @@ def render(state: dict) -> tuple[str, str]:
 STEP_RULES = {
     1: "Levels = prev close ± ATR: trigger 23.6%, Golden Gate 38.2%, 61.8%, ±1 ATR",
     2: "Expected move = SPX × VIX ÷ 16. Half size if VIX ≥ 28 (normal again below 24)",
-    3: "FOMC / CPI / PPI / jobs / PCE / GDP today → half size, no entries near it",
+    3: "FOMC / CPI / PPI / jobs / PCE / GDP / Retail Sales / PMI today → half size, no entries near it",
     4: "From 9:45 ET, watch both triggers",
     5: "A {bar} bar CLOSES above the CALL trigger or below the PUT trigger",
     6: "CALL: close ≥ 8 ≥ 21 ≥ 48 EMA. PUT: close ≤ 8 ≤ 21 ≤ 48 EMA (Pro ribbon)",

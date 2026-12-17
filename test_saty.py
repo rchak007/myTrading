@@ -954,6 +954,16 @@ def test_trades_only_summary_email_has_bought_sold_trigger_stop_targets():
     assert meta["summary_sent"] is True                      # once per day
 
 
+def test_manual_events_file_adds_pmi_and_retail_sales_is_a_fred_release():
+    """2026-12-16: Saty lists Retail Sales and S&P PMI as events; FRED has
+    Retail Sales (release 9), PMI comes from saty_events.csv."""
+    from datetime import date
+    import saty_news as sn
+    assert sn.FRED_RELEASES[9][0] == "Retail Sales"
+    assert sn.manual_events(date(2026, 12, 16)) == ["09:45 ET S&P PMI (flash)"]
+    assert sn.manual_events(date(2026, 12, 17)) == []
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

@@ -7,8 +7,12 @@ wrong date is worse than none).
 
   * FOMC decision days  - federalreserve.gov/monetarypolicy/fomccalendars.htm
                           (no key; the decision is the LAST day of a meeting)
-  * CPI / PPI / jobs / PCE / GDP - FRED release calendar (FRED_API_KEY, read
-                          in place from the same .env files as the Gmail login)
+  * CPI / PPI / jobs / PCE / GDP / Retail Sales - FRED release calendar
+                          (FRED_API_KEY, read in place from the same .env files
+                          as the Gmail login)
+  * anything else (S&P PMI ...) - saty_events.csv in the repo, by hand
+                          (added 2026-12-16: Saty lists Retail Sales and S&P PMI
+                          as events; FRED has no PMI)
 
 news_today(day) -> (events, note). events is a list like
 ["08:30 ET CPI"]; note says what was checked or what couldn't be.
@@ -33,7 +37,22 @@ FRED_RELEASES = {
     50: ("Jobs report (NFP)", "08:30"),
     54: ("PCE", "08:30"),
     53: ("GDP", "08:30"),
+    9: ("Retail Sales", "08:30"),
 }
+EVENTS_CSV = __import__("pathlib").Path(__file__).resolve().parent / "saty_events.csv"
+
+
+def manual_events(day: date) -> list[str]:
+    """saty_events.csv rows for `day` -> ["09:45 ET S&P PMI (flash)"]."""
+    out = []
+    try:
+        for line in EVENTS_CSV.read_text().splitlines():
+            parts = [x.strip() for x in line.split(",")]
+            if len(parts) >= 3 and parts[0] == day.isoformat():
+                out.append(f"{parts[1]} ET {parts[2]}")
+    except OSError:
+        pass
+    return out
 MONTHS = {m: i for i, m in enumerate(
     ["January", "February", "March", "April", "May", "June", "July",
      "August", "September", "October", "November", "December"], 1)}
@@ -101,7 +120,7 @@ def news_today(day: date, log=print) -> tuple[list[str], str]:
 
     key = fred_key()
     if not key:
-        missing.append("CPI/PPI/jobs/PCE/GDP (no FRED_API_KEY on this Pi)")
+        missing.append("CPI/PPI/jobs/PCE/GDP/Retail Sales (no FRED_API_KEY on this Pi)")
     else:
         ok = True
         for rid, (name, t) in FRED_RELEASES.items():
@@ -112,7 +131,10 @@ def news_today(day: date, log=print) -> tuple[list[str], str]:
             except Exception as e:                       # noqa: BLE001
                 log(f"news: FRED release {rid} failed: {type(e).__name__}")
                 ok = False
-        (checked if ok else missing).append("CPI/PPI/jobs/PCE/GDP (FRED)")
+        (checked if ok else missing).append("CPI/PPI/jobs/PCE/GDP/Retail Sales (FRED)")
+    extra = manual_events(day)
+    events += [e for e in extra if e not in events]
+    checked.append("saty_events.csv")
 
     note = "Checked: " + ", ".join(checked) if checked else "Checked: nothing"
     if missing:
