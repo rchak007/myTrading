@@ -565,6 +565,17 @@ this public repo: Google Drive `myDev/myTrading/SATY/NOTES/`, and a local
 copy on Pi 2 in `~/SATY-NOTES/<date>/`. Only the distilled lessons for the
 bot go here and in SATY-OPEN-ITEMS.md.
 
+### Lessons from 12/16/26 (his #notes; he didn't trade — thinkorswim was down)
+1. **10-min = the filter, 3-min = the entry.** "Sideways and choppy in 10m
+   compression" = wait; "if you get 10m expansion below [PDC]" = go. The
+   3-min chart is where he scalps ("nice scalps down and up on 3m").
+2. **Levels have roles:** long trigger = support; Golden Gate (38.2%) = first
+   resistance; overnight high = the next. PDC (Previous Day Close) = pivot:
+   lose it with 10-min expansion → target the overnight low.
+3. **If-then, not prediction:** condition + target, then wait for the chart.
+4. **Choppy day = sit out;** come back for power hour (last hour, 3-4 PM ET).
+5. His chart: SPY, 10-min, 24-hour data (matches "SPY 24H or ES is fine").
+
 ### Lessons from 12/14/26 (his reply to our 3-min paper trade + his #notes)
 1. Our pullback entry (9:51 ET) was "acceptable", but on a short leash: it
    had to make a higher high over the opening drive.

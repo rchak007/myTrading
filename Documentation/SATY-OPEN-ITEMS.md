@@ -426,6 +426,11 @@ with the 10-min or 1-hour ribbon? Meanwhile the 10-min bot is a free
 comparison (3-min traded, 10-min didn't = the 10-min chart said no).
 If wanted later: log-only line at each 3-min trigger ("10-min ribbon:
 stacked up / down / chop", H21 above / below), judge after 1-2 weeks.
+**Evidence 2026-12-16 (his #notes):** he used **10-min compression /
+expansion** as the go / no-go ("choppy in 10m compression", "test overnight
+lows if you get 10m expansion below [PDC]") and the 3-min for scalps. So
+the 10-min check looks like his method — still confirm how exactly
+(compression = PO "Compression"? ribbon fan?) in the lessons before building.
 
 ### 💡 IDEA — higher-timeframe filter for the SPX bots (raised 2026-12-13)
 Saty: intraday charts go up to 1 hour. Some traders take a 3-min CALL only
