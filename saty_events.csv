@@ -1,0 +1,4 @@
+date,time_et,name,source
+# Big-news events the official calendars (Fed, FRED) don't carry - e.g. S&P Global PMI.
+# One line per event; the bot treats them like CPI: half size, no entries near it.
+2026-12-16,09:45,S&P PMI (flash),Saty #notes 12/16 (FRED confirms Retail Sales the same day)
