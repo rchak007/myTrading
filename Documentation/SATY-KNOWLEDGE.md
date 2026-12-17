@@ -686,7 +686,7 @@ else if barstate.islast
 |---|---|
 | `saty_levels.py` | ATR levels (all modes) and the ribbon |
 | `saty_engine.py` | The 0DTE step machine (steps 1–12) |
-| `saty_bot.py` | Live paper bots, `--bar 10` / `--bar 3`, Schwab data |
+| `saty_bot.py` | Live paper bots, `--bar 10` / `--bar 3` / `--bar 3 --warp 10` (Time Warp: 3-min candles, 10-min ribbon, since 2026-12-16), Schwab data |
 | `saty_replay.py` | Replay a past day through the same engine |
 | `saty_swing.py` | Swing read for Dashboard / SATY-Trades / SATY-Crypto |
 | `orders_sheet.py` | Writes the tabs |

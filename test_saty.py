@@ -796,7 +796,7 @@ def test_three_minute_bot_rolls_one_minute_bars_and_keeps_its_own_folder():
 
 def test_ops_pick_one_or_both_bots():
     import remote_ops as ro
-    assert ro._saty_args("") == ([10, 3], [])
+    assert ro._saty_args("") == ([10, 3, "tw"], [])
     assert ro._saty_args("PUT 3") == ([3], ["PUT"])
     assert ro._saty_args("10") == ([10], [])
     assert ro._saty_dir(3).name == "saty-3m" and ro._saty_dir(10) == ro.SATY_DIR
@@ -962,6 +962,48 @@ def test_manual_events_file_adds_pmi_and_retail_sales_is_a_fred_release():
     assert sn.FRED_RELEASES[9][0] == "Retail Sales"
     assert sn.manual_events(date(2026, 12, 16)) == ["09:45 ET S&P PMI (flash)"]
     assert sn.manual_events(date(2026, 12, 17)) == []
+
+
+def test_time_warp_ribbon_uses_closed_10min_bars_against_the_3min_close():
+    """2026-12-16: Saty's Time Warp - 3-min candles, 10-min ribbon."""
+    from datetime import datetime, timedelta
+    import saty_bot as b
+    import saty_levels as sl
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    t0 = datetime(2026, 12, 15, 9, 30, tzinfo=et)
+    ten = [{"t": t0 + timedelta(minutes=10 * i), "close": 7000 + i} for i in range(60)]
+    try:
+        b.configure(3, 10)
+        assert b.STATE_DIR.name == "saty-3m-tw10" and b.bot_name() == "3m/10m TIME WARP"
+        assert "TIME WARP" in b.subject_for("2026-12-16")
+        # a 3-min bar 10:00-10:03 on the last day: only 10-min bars CLOSED by 10:03
+        bar3 = {"t": ten[-1]["t"] + timedelta(minutes=3), "close": 7100.0}
+        rib = b.ribbon_for(bar3, [], ten)
+        want = sl.ribbon([x["close"] for x in ten])   # the 60th bar closes at +10 > 10:03
+        want_closed = sl.ribbon([x["close"] for x in ten[:-1]])
+        assert rib["ema8"] == want_closed["ema8"] != want["ema8"]
+        assert rib["close"] == 7100.0 and rib["warp"] and rib["bull"]
+        low = b.ribbon_for({**bar3, "close": 6900.0}, [], ten)   # 3m close under the EMAs
+        assert not low["bull"] and not low["stable_bull"]
+    finally:
+        b.configure(10)
+    assert b.WARP_MIN is None and b.STATE_DIR.name == "saty"
+
+
+def test_ops_launcher_knows_three_bots_and_keeps_their_processes_apart():
+    import re
+    import remote_ops as r
+    assert r.SATY_BARS == (10, 3, "tw")
+    assert r._saty_args("tw")[0] == ["tw"] and r._saty_args("")[0] == [10, 3, "tw"]
+    assert r._saty_cli("tw") == ["--bar", "3", "--warp", "10"]
+    bot = str(r.REPO / "saty_bot.py")
+    assert re.search(r._saty_pattern(3), bot + " --bar 3")
+    assert not re.search(r._saty_pattern(3), bot + " --bar 3 --warp 10")
+    assert re.search(r._saty_pattern("tw"), bot + " --bar 3 --warp 10")
+    assert len({r._saty_lock(b) for b in r.SATY_BARS}) == 3
+    assert len({r._saty_dir(b) for b in r.SATY_BARS}) == 3
+    assert "satytw" in r.LOGS
 
 
 if __name__ == "__main__":

@@ -210,6 +210,28 @@ def ribbon(closes, *, stable_bars: int = 3) -> dict | None:
     }
 
 
+def warp_ribbon(closes_hi, close_lo: float, *, stable_bars: int = 3) -> dict | None:
+    """Saty's TIME WARP (2026-12-16, his Pivot Ribbon video + playbook p.24-25):
+    candles on the lower time frame, the whole EMA system on the higher one —
+    e.g. 3-min candles with the 10-min ribbon.
+
+    `closes_hi` = the higher time frame's COMPLETED bars (oldest -> newest), so
+    the line never changes after the bot acted on it (a live TradingView chart
+    moves it while the 10-min bar is still forming). The stack is checked with
+    the lower bar's close against the higher EMAs (what the chart shows), and
+    "stable" = the higher ribbon held for `stable_bars` of ITS bars too."""
+    r = ribbon(closes_hi, stable_bars=stable_bars)
+    if r is None:
+        return None
+    c = float(close_lo)
+    bull = c >= r["ema8"] >= r["ema21"] >= r["ema48"]
+    bear = c <= r["ema8"] <= r["ema21"] <= r["ema48"]
+    r.update(close=c, bull=bull, bear=bear,
+             stable_bull=r["stable_bull"] and bull,
+             stable_bear=r["stable_bear"] and bear, warp=True)
+    return r
+
+
 def volume_split(bar) -> dict:
     """Saty Volume Stack proxy: the share of the candle each side "won".
 

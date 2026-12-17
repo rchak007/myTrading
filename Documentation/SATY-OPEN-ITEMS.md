@@ -58,7 +58,18 @@ Same day, the TradingView Saty ATR table matched the bot exactly (Calls >
 7,327.89, Puts < 7,266.25, ±1 ATR 7,427.68 / 7,166.46, ATR 130.61). The
 levels cross-check is done.
 
-### 💡 IDEA — Time Warp shadow log (3-minute pullback entries)
+### ✅ BUILT 2026-12-16 — Time Warp as a 3rd paper bot (3-min candles, 10-min ribbon)
+User, after Saty's Pivot Ribbon video: *"add a 3rd bot that uses 3m candles but
+10m pivot ribbon ... Eventually we will turn off 2 of them"*. Saty's own method
+(video + playbook p.24-25 + his 12/16 notes), so no new rules: `saty_bot.py
+--bar 3 --warp 10`. 3-min close for the trigger / pullback touch / stops; the
+ribbon (stacked, fanned, 8 EMA pullback line, 48 EMA stop, 21 EMA runner exit)
+from the last COMPLETED 10-min bars, checked against the 3-min close.
+Ops key `tw` (saty_status tw, saty_off tw, tail_log satytw ...).
+**Next:** run all three side by side 2-4 weeks (trades-only emails), keep the
+best, turn two off. Video notes: Drive VIDEOS/time-warp.
+
+#### (history) Time Warp shadow log idea (3-minute pullback entries)
 Playbook p.24–25: Saty's go-to day-trade setup is 3-minute candles with the
 10-minute ribbon ("Time Warp"). The bot sees only 10-minute bars, so a quick
 dip to the 8 EMA inside one 10-min bar is invisible to it. On 2026-12-07 the
@@ -331,7 +342,7 @@ User pastes his notes / entries; we line up bot vs Saty vs the shadow
 context for the same minutes. Notes stay in ~/SATY-NOTES + Drive; only
 distilled lessons come to this repo.
 
-### 🐞 SMALL — email rule text on the new steps (seen 2026-12-15)
+### ✅ FIXED 2026-12-16 — email rule text on the new steps (seen 2026-12-15)
 The "Context" row (step 3) shows the News rule text and "Context at entry"
 (step 15) shows the Paper-buy rule text. Numbers are right; labels only.
 

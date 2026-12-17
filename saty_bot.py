@@ -9,12 +9,18 @@ run from before the open to after the close on Pi 1, emailing every step.
     .venv/bin/python saty_bot.py --check    # print today's map, ribbon and an ATM quote; no email
     .venv/bin/python saty_bot.py --preview  # run the session but print emails instead of sending
     .venv/bin/python saty_bot.py --bar 3    # the same bot on 3-minute bars
+    .venv/bin/python saty_bot.py --bar 3 --warp 10   # TIME WARP: 3-min candles,
+                                                     # 10-min ribbon (3rd bot)
 
 TWO BOTS, ONE CODE (2026-12-10). The user runs a 10-min and a 3-min bot side
 by side. `--bar` is the only difference; each run is its own process with its
 own state folder, lock, done-marker and email thread:
     10-min  ~/.local/state/myTrading/saty/      "[from SATY TRADING - 10 MIN] - Thu Dec 10"
      3-min  ~/.local/state/myTrading/saty-3m/   "[from SATY TRADING - 3 MIN] - Thu Dec 10"
+A THIRD (2026-12-16): `--bar 3 --warp 10`, Saty's TIME WARP - 3-min candles
+for the trigger close, the pullback touch and the stop closes, but the whole
+ribbon (8/13/21/48 EMA, stacked, fanned) from COMPLETED 10-min bars:
+    3m/10m  ~/.local/state/myTrading/saty-3m-tw10/  "[from SATY TRADING - 3m/10m TIME WARP] - ..."
 Schwab's price history has no 3-minute bars (minute frequency is 1, 5, 10, 15
 or 30 only), so the 3-min bot fetches 1-minute bars and rolls them up
 (`rollup`), aligned to the 9:30 open like the chart.
@@ -76,25 +82,57 @@ SCHWAB_MINUTES = (1, 5, 10, 15, 30)
 TICK_S = 30
 
 
-def state_dir_for(bar_min: int) -> Path:
+WARPS = {3: (10,)}             # TIME WARP pairs allowed: 3-min candles + 10-min ribbon
+
+
+def state_dir_for(bar_min: int, warp: int | None = None) -> Path:
     """10-min keeps the original folder so its history (trades.csv) carries on."""
+    if warp:
+        return STATE_BASE / f"saty-{bar_min}m-tw{warp}"
     return STATE_BASE / ("saty" if bar_min == 10 else f"saty-{bar_min}m")
 
 
 BAR_MIN = 10
+WARP_MIN: int | None = None    # Time Warp: the ribbon's bar length (None = BAR_MIN)
 STATE_DIR = state_dir_for(BAR_MIN)
 
 
-def configure(bar_min: int):
+def configure(bar_min: int, warp: int | None = None):
     """Point this module at one bot. Called once, before anything else."""
-    global BAR_MIN, STATE_DIR
+    global BAR_MIN, WARP_MIN, STATE_DIR
     if bar_min not in BARS:
         raise ValueError(f"bar must be one of {BARS}, not {bar_min}")
-    BAR_MIN, STATE_DIR = bar_min, state_dir_for(bar_min)
+    if warp and warp not in WARPS.get(bar_min, ()):
+        raise ValueError(f"Time Warp {bar_min}/{warp} is not one of {WARPS}")
+    BAR_MIN, WARP_MIN, STATE_DIR = bar_min, (warp or None), state_dir_for(bar_min, warp)
 
 
 def bar_label() -> str:
     return f"{BAR_MIN}-min"
+
+
+def bot_name() -> str:
+    """For subjects: "10 MIN", "3 MIN", "3m/10m TIME WARP"."""
+    return f"{BAR_MIN}m/{WARP_MIN}m TIME WARP" if WARP_MIN else f"{BAR_MIN} MIN"
+
+
+def ribbon_for(b: dict, closed: list[dict], warp_closed: list[dict] | None):
+    """The ribbon the engine sees at bar `b`: its own bars, or - Time Warp -
+    the higher bars that had CLOSED by the time `b` closed, against b's close."""
+    if WARP_MIN:
+        end = b["t"] + timedelta(minutes=BAR_MIN)
+        hi = [x["close"] for x in (warp_closed or [])
+              if x["t"] + timedelta(minutes=WARP_MIN) <= end]
+        return sl.warp_ribbon(hi, b["close"])
+    return sl.ribbon([x["close"] for x in closed if x["t"] <= b["t"]])
+
+
+def warp_bars(mkt, now) -> list[dict] | None:
+    """Time Warp only: the higher time frame's closed SPX bars."""
+    if not WARP_MIN:
+        return None
+    return [x for x in mkt.candles("$SPX", minutes=WARP_MIN, days=10)
+            if x["t"] + timedelta(minutes=WARP_MIN) <= now]
 
 
 def rollup(bars: list[dict], minutes: int, now: datetime | None = None) -> list[dict]:
@@ -322,7 +360,7 @@ def _hm(iso: str) -> str:
 def subject_for(day: str) -> str:
     """User, 2026-12-10: "[from SATY TRADING - 10 MIN] - Thu Dec 10", and the
     same with 3 MIN for the second bot. Each bot's day is one Gmail thread."""
-    return f"[from SATY TRADING - {BAR_MIN} MIN] - {datetime.fromisoformat(day):%a %b %d}"
+    return f"[from SATY TRADING - {bot_name()}] - {datetime.fromisoformat(day):%a %b %d}"
 
 
 def render(state: dict) -> tuple[str, str]:
@@ -341,7 +379,9 @@ def render(state: dict) -> tuple[str, str]:
                 f"61.8% {L['mid'][0]:,.2f}  +1 ATR {L['full'][0]:,.2f}\n"
                 f"  PUT  trigger {L['trigger'][1]:,.2f}  GG {L['gg'][1]:,.2f}  "
                 f"61.8% {L['mid'][1]:,.2f}  -1 ATR {L['full'][1]:,.2f}\n"
-                f"  Phase now: {state['phase']}\n")
+                f"  Phase now: {state['phase']}\n"
+                + (f"  TIME WARP: {BAR_MIN}-min candles, ribbon from {WARP_MIN}-min bars\n"
+                   if WARP_MIN else ""))
     lines = ["", "ALL STEPS SO FAR", "-" * 60]
     for s in steps:
         lines.append(f"Step {s['n']:>2} {s.get('title') or STEP_TITLES.get(s['n'], ''):<14} "
@@ -385,6 +425,9 @@ TITLE_RULES = {
     "Stop raised": "SPX reached 78.6%: the runner stop tightens",
     "TTM Squeeze": "Squeeze on our side at the trigger → 4 contracts instead of 2",
     "Restarted": "-",
+    "Context": "Log only, never blocks: overnight / pre-market high-low, prior day high-low, VIX",
+    "Context at entry": "Log only: VWAP, 3-min PO, nearest resistance / support, VIX vs its open",
+    "Swing": "Log only: swing highs / lows after entry",
 }
 
 GREEN, RED, AMBER, BLUE, GREY = "#1e8e3e", "#d93025", "#e37400", "#1a73e8", "#5f6368"
@@ -460,7 +503,7 @@ def trades_summary(state: dict) -> tuple[str, str, str]:
     money = lambda x: f"{'-' if x < 0 else '+'}${abs(x):,.0f}"
     px = lambda x: f"${x:,.2f}" if x is not None else "?"
     spx = lambda x: f"SPX {x:,.2f}" if x is not None else ""
-    subject = (f"[SATY TRADES - {BAR_MIN} MIN] - {day:%a %b %d} - "
+    subject = (f"[SATY TRADES - {bot_name()}] - {day:%a %b %d} - "
                + (f"{len(trades)} trade(s), {money(total)}" if trades else "no trades"))
     L = state.get("levels") or {}
     pc = state.get("prev_close")
@@ -469,8 +512,8 @@ def trades_summary(state: dict) -> tuple[str, str, str]:
     mapline = (f"Map: prev close {f2(pc)} | ATR {f2(state.get('atr'))} | CALL trigger "
                f"{f2(lv('trigger', 'CALL'))} | PUT trigger {f2(lv('trigger', 'PUT'))}"
                if L else "")
-    lines, rows = [f"BOUGHT / SOLD only, {BAR_MIN}-min bot, {day:%a %b %d}. "
-                   f"Full log: the [from SATY TRADING - {BAR_MIN} MIN] thread.",
+    lines, rows = [f"BOUGHT / SOLD only, {bot_name()} bot, {day:%a %b %d}. "
+                   f"Full log: the [from SATY TRADING - {bot_name()}] thread.",
                    mapline, ""], []
     for i, t in enumerate(trades, 1):
         n = t.get("contracts", 1)
@@ -488,7 +531,8 @@ def trades_summary(state: dict) -> tuple[str, str, str]:
                                            " on the 8 EMA pullback"),
             f"Strike: SPXW {t['strike']} {'call' if side == 'CALL' else 'put'}, 0DTE"
             f" ({t.get('symbol') or ''})".replace(" ()", ""),
-            f"Stop: a {BAR_MIN}-min close {word} the 48 EMA "
+            f"Stop: a {BAR_MIN}-min close {word} the "
+            f"{str(WARP_MIN) + '-min ' if WARP_MIN else ''}48 EMA "
             f"({f2(t.get('ema48_entry'))} at entry, it moves) or {word} prev close {f2(pc)}",
             f"Targets: 61.8% {f2(lv('mid', side))} (trim half) | +1 ATR {f2(lv('full', side))}",
         ]
@@ -569,7 +613,9 @@ def render_html(state: dict) -> str:
             f'<table style="border-collapse:collapse;margin:0 0 12px;font-size:12px">'
             f'<tr><td style="{td}" colspan="5"><b>TODAY\'S MAP</b> &nbsp; prev close '
             f'{state["prev_close"]:,.2f} · ATR {state["atr"]:,.2f} · VIX {state["vix"]:,.2f}'
-            f' · phase <b>{esc(state["phase"])}</b></td></tr>'
+            f' · phase <b>{esc(state["phase"])}</b>'
+            + (f'<br><b>TIME WARP:</b> {BAR_MIN}-min candles, ribbon (8/13/21/48 EMA) '
+               f'from {WARP_MIN}-min bars' if WARP_MIN else '') + '</td></tr>'
             f'<tr><th style="{th}"></th><th style="{th}">Trigger</th>'
             f'<th style="{th}">Golden Gate</th><th style="{th}">61.8%</th>'
             f'<th style="{th}">±1 ATR</th></tr>'
@@ -589,6 +635,8 @@ def render_html(state: dict) -> str:
         title = s.get("title") or STEP_TITLES.get(s["n"], "")
         rule = TITLE_RULES.get(s.get("title") or "", STEP_RULES.get(s["n"], ""))
         rule = rule.replace("{bar}", bar_label())
+        if WARP_MIN and s["n"] in (6, 7, 11, 16, 18):
+            rule += f" - EMAs from {WARP_MIN}-min bars (Time Warp)"
         lab, col, now = _verdict(s)
         out.append(
             f'<tr><td style="{td}"><b>{s["n"]}</b></td>'
@@ -855,6 +903,7 @@ def run(preview: bool = False) -> int:
                         datetime.fromisoformat(last_bar) + timedelta(minutes=BAR_MIN) < boundary):
             spx_bars = mkt.candles("$SPX", minutes=BAR_MIN, days=10)
             closed = [b for b in spx_bars if b["t"] + timedelta(minutes=BAR_MIN) <= now]
+            wclosed = warp_bars(mkt, now)
             today = [b for b in closed if b["t"].date() == day]
             if not spx_bars:
                 log("price_history returned nothing - retrying next tick")
@@ -874,7 +923,7 @@ def run(preview: bool = False) -> int:
                 eng.note_range(b)
                 meta["last_bar"] = b["t"].isoformat()
                 append_bar_row(day, bar_row(
-                    eng, b, sl.ribbon([x["close"] for x in closed if x["t"] <= b["t"]]),
+                    eng, b, ribbon_for(b, closed, wclosed),
                     None, eng.s["phase"],
                     "catch-up (bot was not running when this bar closed): "
                     "range only, no signals"))
@@ -886,8 +935,7 @@ def run(preview: bool = False) -> int:
             for b in today:
                 if last_bar and b["t"] <= datetime.fromisoformat(last_bar):
                     continue
-                upto = [x["close"] for x in closed if x["t"] <= b["t"]]
-                rib = sl.ribbon(upto)
+                rib = ribbon_for(b, closed, wclosed)
                 spy = None
                 sb = spy_bars.get(b["t"])
                 if sb:
@@ -925,9 +973,10 @@ def run(preview: bool = False) -> int:
         if req:
             why = ""
             if req == "AUTO":
-                closes = [b["close"] for b in mkt.candles("$SPX", minutes=BAR_MIN, days=10)
-                          if b["t"] + timedelta(minutes=BAR_MIN) <= now]
-                req, why = auto_side(sl.ribbon(closes))
+                cb = [b for b in mkt.candles("$SPX", minutes=BAR_MIN, days=10)
+                      if b["t"] + timedelta(minutes=BAR_MIN) <= now]
+                req, why = auto_side(ribbon_for(cb[-1], cb, warp_bars(mkt, now))
+                                     if cb else None)
             log(f"manual paper entry requested: {req} {why}")
             eng.manual_entry(now, req, spx, quote, why)
         eng.on_tick(now, spx, quote if eng.s["phase"] in ("IN_TRADE", "ARMED")
@@ -972,7 +1021,9 @@ def check() -> int:
         print(f"expected move +/-{sl.expected_move(lv['prev_close'], vix):.1f}")
     bars = mkt.candles("$SPX", minutes=BAR_MIN, days=10)
     print(f"{bar_label()} SPX bars: {len(bars)} (last {bars[-1]['t'] if bars else '-'})")
-    rib = sl.ribbon([b["close"] for b in bars]) if bars else None
+    rib = ribbon_for(bars[-1], bars, warp_bars(mkt, now_et())) if bars else None
+    if WARP_MIN:
+        print(f"TIME WARP: {BAR_MIN}-min candles, ribbon from {WARP_MIN}-min bars")
     if rib:
         print("ribbon: " + ", ".join(f"{k}={v:.2f}" if isinstance(v, float) else f"{k}={v}"
                                      for k, v in rib.items()))
@@ -993,8 +1044,10 @@ def main() -> int:
     ap.add_argument("--preview", action="store_true")
     ap.add_argument("--bar", type=int, default=10, choices=BARS,
                     help="bar length in minutes: 10 (default) or 3")
+    ap.add_argument("--warp", type=int, default=None,
+                    help="TIME WARP: the ribbon's bar length (only 10, with --bar 3)")
     a = ap.parse_args()
-    configure(a.bar)
+    configure(a.bar, a.warp)
     if a.check:
         return check()
     try:
