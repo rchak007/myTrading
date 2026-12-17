@@ -565,6 +565,24 @@ this public repo: Google Drive `myDev/myTrading/SATY/NOTES/`, and a local
 copy on Pi 2 in `~/SATY-NOTES/<date>/`. Only the distilled lessons for the
 bot go here and in SATY-OPEN-ITEMS.md.
 
+### From his videos (being watched; screenshots not filed yet)
+**"Precision Scalping SPX: Scalp Levels with 1m + 3m Time Warp on thinkorswim"**
+1. **He also charts the option itself, not only SPX.** His chart symbol
+   `.SPXW230127P4075 10 D 1m` = SPX weekly Put, strike 4075, expiring
+   1/27/23, 1-minute candles. The price axis is the premium ($0–6.75), and
+   the volume is in contracts.
+2. **What 0DTE premium can do late in the day:** that put sat at $0.15 around
+   3:35 PM ET (12:35 PM PT), then SPX dropped into the close and it ran to
+   about $6.50 (≈40×). He talks about entering "reasonably at 75 cents", so
+   he reads the entry price off the option's chart.
+3. **How to open one:** in thinkorswim, type the option symbol
+   (`.SPXW<yymmdd><C|P><strike>`) in a chart, or right-click a strike in the
+   option chain → chart. Expired contracts can still be charted there.
+4. **Bot:** it decides only from the SPX chart and uses the option's live
+   quote just for paper fills and P&L. Schwab's API probably has no
+   past option candles (not tested). Nothing built: wait until his lessons
+   show when the option chart drives a decision (see playbook p.40).
+
 ### Lessons from 12/16/26 (his #notes; he didn't trade — thinkorswim was down)
 1. **10-min = the filter, 3-min = the entry.** "Sideways and choppy in 10m
    compression" = wait; "if you get 10m expansion below [PDC]" = go. The
