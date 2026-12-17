@@ -449,6 +449,105 @@ def _verdict(step: dict) -> tuple[str, str, str]:
     return "OK", GREY, t
 
 
+def trades_summary(state: dict) -> tuple[str, str, str]:
+    """User, 2026-12-16: "after all is done ... final summary that only has
+    BOUGHT AND SOLD details, so i dont need to scroll all the logs ...
+    separate email right after last one when market closes". Its own thread."""
+    import html as H
+    day = datetime.fromisoformat(state["date"])
+    trades = state.get("trades") or []
+    total = sum(t.get("pnl") or 0 for t in trades)
+    money = lambda x: f"{'-' if x < 0 else '+'}${abs(x):,.0f}"
+    px = lambda x: f"${x:,.2f}" if x is not None else "?"
+    spx = lambda x: f"SPX {x:,.2f}" if x is not None else ""
+    subject = (f"[SATY TRADES - {BAR_MIN} MIN] - {day:%a %b %d} - "
+               + (f"{len(trades)} trade(s), {money(total)}" if trades else "no trades"))
+    L = state.get("levels") or {}
+    pc = state.get("prev_close")
+    f2 = lambda x: f"{x:,.2f}" if x is not None else "?"
+    lv = lambda k, side: (L.get(k) or (None, None))[0 if side == "CALL" else 1]
+    mapline = (f"Map: prev close {f2(pc)} | ATR {f2(state.get('atr'))} | CALL trigger "
+               f"{f2(lv('trigger', 'CALL'))} | PUT trigger {f2(lv('trigger', 'PUT'))}"
+               if L else "")
+    lines, rows = [f"BOUGHT / SOLD only, {BAR_MIN}-min bot, {day:%a %b %d}. "
+                   f"Full log: the [from SATY TRADING - {BAR_MIN} MIN] thread.",
+                   mapline, ""], []
+    for i, t in enumerate(trades, 1):
+        n = t.get("contracts", 1)
+        name = f"{t['side']} SPXW {t['strike']}{t['side'][0]} x{n}"
+        if t.get("manual"):
+            name += " (MANUAL)"
+        cost = (t.get("entry") or 0) * 100 * n
+        pct = (f" ({(t['pnl'] or 0) / cost:+.0%})"
+               if t.get("pnl") is not None and cost else "")
+        side, word = t["side"], ("below" if t["side"] == "CALL" else "above")
+        info = [
+            f"Trigger: {side} trigger {f2(lv('trigger', side))} (a {BAR_MIN}-min close "
+            f"{'above' if side == 'CALL' else 'below'} it); entry SPX "
+            f"{f2(t.get('spx_entry'))}" + (" - manual" if t.get("manual") else
+                                           " on the 8 EMA pullback"),
+            f"Strike: SPXW {t['strike']} {'call' if side == 'CALL' else 'put'}, 0DTE"
+            f" ({t.get('symbol') or ''})".replace(" ()", ""),
+            f"Stop: a {BAR_MIN}-min close {word} the 48 EMA "
+            f"({f2(t.get('ema48_entry'))} at entry, it moves) or {word} prev close {f2(pc)}",
+            f"Targets: 61.8% {f2(lv('mid', side))} (trim half) | +1 ATR {f2(lv('full', side))}",
+        ]
+        legs = [("BOUGHT", t.get("entry_at"), f"{n} at {px(t.get('entry'))}",
+                 spx(t.get("spx_entry")), "")]
+        rest = n - (t.get("trim_n") or 0)
+        if t.get("trim_n"):
+            legs.append(("SOLD", t.get("trim_at"), f"{t['trim_n']} at {px(t.get('trim_px'))}",
+                         spx(t.get("spx_trim")), "trim"))
+        if t.get("exit") is not None:
+            why = " ".join(str(t.get("why") or "").split())
+            legs.append(("SOLD", t.get("exit_at"), f"{rest} at {px(t['exit'])}",
+                         spx(t.get("spx_exit")), why[:140]))
+        else:
+            legs.append(("OPEN", None, f"{rest} still open", "", ""))
+        pnl = t.get("pnl")
+        lines.append(f"#{i} {name}   P&L {money(pnl) if pnl is not None else 'open'}{pct}")
+        lines += [f"   {x}" for x in info]
+        for what, at, qty, sx, why in legs:
+            lines.append(f"   {what:<6} {(_hm(at) if at else ''):<22} {qty:<14} {sx}"
+                         + (f"  - {why}" if why else ""))
+        lines.append("")
+        rows.append(f'<tr style="background:#eef"><td colspan=5><b>#{i} {H.escape(name)}</b>'
+                    f' &nbsp; P&amp;L <b>{money(pnl) if pnl is not None else "open"}{pct}</b></td></tr>')
+        rows.append('<tr><td colspan=5 style="color:#444;font-size:13px">'
+                    + "<br>".join(H.escape(x) for x in info) + "</td></tr>")
+        for what, at, qty, sx, why in legs:
+            colour = "#1a7f37" if what == "BOUGHT" else "#b42318" if what == "SOLD" else "#555"
+            rows.append(f'<tr><td style="color:{colour}"><b>{what}</b></td>'
+                        f'<td>{H.escape(_hm(at) if at else "")}</td><td>{H.escape(qty)}</td>'
+                        f'<td>{H.escape(sx)}</td><td>{H.escape(why)}</td></tr>')
+    if not trades:
+        lines.append("No trades today.")
+    lines.append(f"TOTAL {money(total)}" if trades else "")
+    lines.append("\nPAPER TRADING ONLY - no real orders are sent.")
+    html = ('<div style="font-family:sans-serif;font-size:14px">'
+            f'<p>{H.escape(lines[0])}<br><b>{H.escape(mapline)}</b></p>'
+            + ('<table cellpadding=5 style="border-collapse:collapse">'
+               + "".join(rows) + "</table>" if trades else "<p>No trades today.</p>")
+            + (f"<p><b>TOTAL {money(total)}</b></p>" if trades else "")
+            + "<p style='color:#666'>PAPER TRADING ONLY - no real orders are sent.</p></div>")
+    return subject, "\n".join(lines), html
+
+
+def send_trades_summary(eng: Engine, meta: dict, preview: bool):
+    """Once per day, after the session's last email."""
+    if meta.get("summary_sent"):
+        return
+    subject, body, html = trades_summary(eng.s)
+    if preview:
+        print("\n" + "=" * 70 + f"\nSUBJECT: {subject}\n" + body + "\n" + "=" * 70)
+        meta["summary_sent"] = True
+        return
+    import saty_mail
+    if saty_mail.send(subject, body, html=html, thread_id=saty_mail.new_thread_id(),
+                      first=True, log=log):
+        meta["summary_sent"] = True
+
+
 def render_html(state: dict) -> str:
     import html as _h
     esc = lambda x: _h.escape(str(x)).replace("\n", "<br>")   # noqa: E731
@@ -843,6 +942,11 @@ def run(preview: bool = False) -> int:
     if eng.s["trades"]:
         append_trades(eng)
     flush_mail(eng, meta, preview)
+    save(day, eng, meta)
+    try:
+        send_trades_summary(eng, meta, preview)
+    except Exception as e:                               # noqa: BLE001
+        log(f"trades summary failed: {type(e).__name__}: {e}")
     save(day, eng, meta)
     (STATE_DIR / f"done-{day.isoformat()}").write_text(now_et().isoformat())
     log("session finished")

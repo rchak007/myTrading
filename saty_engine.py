@@ -250,6 +250,8 @@ class Engine:
         if s["closed"]:
             return
         t = now.time()
+        if spx is not None:
+            s["last_spx"] = spx               # for the trades-only summary
         if spx is not None and t >= dtime(9, 30):
             s["day_high"] = spx if s["day_high"] is None else max(s["day_high"], spx)
             s["day_low"] = spx if s["day_low"] is None else min(s["day_low"], spx)
@@ -683,6 +685,7 @@ class Engine:
             "deep": False, "tech_stop": True,
             "ref_ext": (s["day_high"] if side == "CALL" else s["day_low"]),
             "lower_highs": 0, "swing_tc": None, "be_spx": None,
+            "ema48_entry": e48,               # the technical stop line at entry
         })
         s["open"] = len(s["trades"]) - 1
         s["phase"] = "IN_TRADE"
@@ -831,6 +834,7 @@ class Engine:
         if tr["contracts"] >= 2:
             half = tr["contracts"] // 2
             tr["trim_px"], tr["trim_n"] = mid, half
+            tr["trim_at"], tr["spx_trim"] = _t(now), spx
             self.step(17, now, f"TRIM: SPX {_f(spx)} hit 61.8%. Paper-sold {half} of "
                       f"{tr['contracts']} at ${_f(mid)} ({(mid / tr['entry'] - 1):+.0%}, "
                       f"{_m((mid - tr['entry']) * 100 * half)} banked). "
@@ -883,6 +887,7 @@ class Engine:
         if not tr["trimmed"] and not tr.get("trim_n") and tr["contracts"] >= 2:
             half = tr["contracts"] // 2
             tr["trim_px"], tr["trim_n"] = round(mid, 2), half
+            tr["trim_at"], tr["spx_trim"] = _t(now), s.get("last_spx")
             sold = (f" Paper-sold {half} of {tr['contracts']} at ${_f(mid)} "
                     f"({(mid / tr['entry'] - 1):+.0%}, "
                     f"{_m((mid - tr['entry']) * 100 * half)}).")
@@ -997,7 +1002,8 @@ class Engine:
         pnl = (px - tr["entry"]) * 100 * rest
         if tr.get("trim_n"):
             pnl += (tr["trim_px"] - tr["entry"]) * 100 * tr["trim_n"]
-        tr.update(exit=px, exit_at=_t(now), why=why, pnl=round(pnl, 2))
+        tr.update(exit=px, exit_at=_t(now), why=why, pnl=round(pnl, 2),
+                  spx_exit=s.get("last_spx"))
         self.step(n, now, f"{why} PAPER SELL at the mid ${_f(px)}. "
                   f"Entry ${_f(tr['entry'])} -> P&L {_m(pnl)} "
                   f"({(px / tr['entry'] - 1):+.0%}).")

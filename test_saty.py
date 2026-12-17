@@ -925,6 +925,35 @@ def test_schwab_fake_sunday_bar_is_dropped_from_the_atr():
     assert sl.atr_levels(with_fake)["atr"] == sl.atr_levels(bars)["atr"] == 10.0
 
 
+def test_trades_only_summary_email_has_bought_sold_trigger_stop_targets():
+    """User, 2026-12-16: a separate end-of-day email with only BOUGHT / SOLD,
+    plus where it entered, the stop, targets, trigger and strike."""
+    import saty_bot as b
+    st = {"date": "2026-12-16", "prev_close": 6893.46, "atr": 128.6,
+          "levels": {"trigger": (6924.16, 6862.76), "gg": (6942.6, 6844.3),
+                     "mid": (6973.85, 6813.07), "full": (7023.54, 6763.38)},
+          "trades": [{"side": "CALL", "strike": 6940, "contracts": 2, "entry": 15.70,
+                      "entry_at": "2026-12-16T12:06:10-05:00", "spx_entry": 6939.18,
+                      "ema48_entry": 6917.56, "trim_n": 1, "trim_px": 20.0,
+                      "trim_at": "2026-12-16T12:40:00-05:00", "spx_trim": 6973.9,
+                      "exit": 18.0, "exit_at": "2026-12-16T13:00:00-05:00",
+                      "spx_exit": 6960.0, "pnl": 660.0, "why": "RUNNER EXIT"}]}
+    sub, body, html = b.trades_summary(st)
+    assert "TRADES" in sub and "+$660" in sub
+    for need in ("BOUGHT", "SOLD", "CALL trigger 6,924.16", "6940", "48 EMA (6,917.56",
+                 "prev close 6,893.46", "61.8% 6,973.85", "+1 ATR 7,023.54",
+                 "1 at $20.00", "1 at $18.00", "SPX 6,939.18", "TOTAL +$660"):
+        assert need in body, need
+    assert "<table" in html and "BOUGHT" in html
+    assert "no trades" in b.trades_summary({"date": "2026-12-16", "trades": []})[0]
+    meta = {}
+    eng = type("E", (), {"s": st})()
+    import io, contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+        b.send_trades_summary(eng, meta, preview=True)
+    assert meta["summary_sent"] is True                      # once per day
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
