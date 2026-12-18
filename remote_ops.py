@@ -207,6 +207,20 @@ def _saty_replay_cmd(arg: str) -> list[str]:
     return cmd + (["--date", day] if day else [])
 
 
+def _gex_cmd(arg: str) -> list[str]:
+    """`gex [SYMBOL] [DAYS]` -> gex_levels.py. Only a 1-5 letter symbol and a
+    1-60 day count get through; anything else is dropped, not passed on."""
+    sym, days = None, None
+    for tok in (arg or "").replace(",", " ").split():
+        t = tok.upper().lstrip("$")
+        if sym is None and re.fullmatch(r"[A-Z]{1,5}", t):
+            sym = t
+        elif re.fullmatch(r"\d{1,2}", tok) and 1 <= int(tok) <= 60:
+            days = tok
+    cmd = [str(REPO / ".venv" / "bin" / "python"), str(REPO / "gex_levels.py"), sym or "SPX"]
+    return cmd + ([days] if days else [])
+
+
 VERBS = {
     # verb        builder      timeout(s)  needs_arg
     "ping":       (lambda a: [["date", "-Is"], ["echo", f"alive on {HOST}"]], 20, False),
@@ -252,6 +266,9 @@ VERBS = {
                                str(REPO / "saty_bot.py"), "--check",
                                *_saty_cli(_saty_args(a)[0][0] if (a or "").strip()
                                           else 10)]], 120, False),
+    # Read-only GEX (gamma exposure) estimate from Schwab's option chain.
+    # Informational; no bot uses it. `gex`, `gex SPY`, `gex SPX 7`.
+    "gex": (lambda a: [_gex_cmd(a)], 180, False),
     # RUNS ON PI 2, NOT HERE. Pi 1 only acknowledges it, so the row is
     # stamped rather than REJECTED; pi2_ops.py on Pi 2 reads the sheet
     # (viewer-only), sees the stamped row, runs ~/start-claude-sessions.sh
@@ -1766,6 +1783,7 @@ VERB_DOCS = [
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
     ("saty_status", "blank, 10, 3 or tw", "saty_status", "SPX 0DTE paper bots (10-min, 3-min and tw = Time Warp 3m/10m; add 10, 3 or tw for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
+    ("gex", "blank or SYMBOL; optional DAYS (1-60)", "gex  SPY 14", "Read-only GEX (gamma exposure) estimate from Schwab's option chain, default SPX over the next 30 days: total net GEX (positive = calmer / pinned, negative = bigger swings), the gamma flip price, call wall, put wall and the biggest strikes. Naive free model: last night's open interest, assumes dealers long calls / short puts. Informational only; no bot uses it. Places nothing."),
     ("saty_check", "blank, 3 or tw", "saty_check  3", "Read-only: today's Saty ATR levels, the live ribbon (10-min; 3-min with 3; tw = 3-min candles vs the 10-min ribbon) and an at-the-money SPXW quote. Compare with TradingView. Sends no email."),
     ("saty_paper", "CALL, PUT or blank; then 10, 3 or tw", "saty_paper  PUT 3", "Force ONE manual paper trade now (1 contract, nearest $5 SPXW strike at the mid) in all three bots, or only the 10 / 3 / tw one. Blank side = follow that bot's ribbon. Managed by the same exits (-50%, 61.8%, +1 ATR, 3:55 flat); the 4 PM email shows what was invested and the P&L. Paper only - no order is sent."),
     ("saty_restart", "blank, 10, 3 or tw", "saty_restart", "All three bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp), or only 10 / 3 / tw. Stop the running paper bot and start it again on the latest pulled code. Keeps today's steps and any open paper trade; unsent step emails go out."),
