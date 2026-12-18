@@ -199,16 +199,20 @@ def setup(log=print) -> str:
     return msg
 
 
-def add(text: str, log=print) -> str:
+def add(text: str, log=print, ws=None) -> str:
     rows = parse_rows(text)                     # all-or-nothing: parse first
     if not rows:
         raise ValueError("no rows given")
-    ws = _sheet(create=False)
+    ws = _sheet(create=False) if ws is None else ws
     have = ws.get(f"A{FIRST}:J{max(ws.row_count, FIRST)}",
                   value_render_option="UNFORMATTED_VALUE") or []
     def key(r):
-        return tuple(str(x).strip().upper() for x in r[:5]) + tuple(
-            round(float(x), 2) if str(x).strip() else 0 for x in r[5:10])
+        # date, acct, ticker, type, action, EXPIRY as text; qty, strike,
+        # price, premium as numbers (column H is a date, not a number).
+        num = [r[i] for i in (5, 6, 8, 9)]
+        return (tuple(str(x).strip().upper() for x in (*r[:5], r[7]))
+                + tuple(round(float(str(x).replace("$", "").replace(",", "")), 2)
+                        if str(x).strip() else 0.0 for x in num))
     seen = set()
     for r in have:
         if len(r) >= 10 and str(r[0]).strip():

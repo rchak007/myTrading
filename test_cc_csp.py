@@ -41,6 +41,39 @@ def test_layout_keeps_formulas_off_trade_rows():
     assert lay["A6:L6"][0][0] == "Date" and len(lay["A6:L6"][0]) == 12
 
 
+class _FakeWS:
+    """Just enough of a gspread worksheet: rows come back the way the sheet
+    returns them with UNFORMATTED_VALUE (dates as serial numbers)."""
+    row_count = 500
+
+    def __init__(self, rows):
+        self.rows, self.writes = rows, []
+
+    def get(self, rng, value_render_option=None):
+        return self.rows
+
+    def update(self, values, range_name, value_input_option=None):
+        self.writes.append((range_name, values))
+
+
+def test_add_skips_rows_already_in_the_sheet():
+    # 2026-01-05 = serial 46027, 2026-01-16 = 46038 (Sheets' 1899-12-30 epoch)
+    ws = _FakeWS([[46027, "SoFi", "AAPL", "CSP", "SELL", 1, 200, 46038, 1.25, 125, "Open"]])
+    out = c.add("2026-01-05, SoFi, AAPL, CSP, SELL, 1, 200, 2026-01-16, 1.25; "
+                "2026-01-06, SoFi, MSFT, CC, SELL, 1, 400, 2026-01-16, 2.00",
+                log=lambda *_: None, ws=ws)
+    assert "added 1" in out and "skipped 1" in out
+    (rng, vals), = ws.writes
+    assert rng == "A8:L8" and vals[0][2] == "MSFT"
+
+
+def test_add_to_an_empty_sheet_starts_at_row_7():
+    ws = _FakeWS([])
+    c.add("2026-01-06, SoFi, MSFT, CC, SELL, 1, 400, 2026-01-16, 2.00",
+          log=lambda *_: None, ws=ws)
+    assert ws.writes[0][0] == "A7:L7"
+
+
 def test_verbs_wired():
     import remote_ops as r
     assert r.PY_VERBS["cc_add"] == (True, False)
