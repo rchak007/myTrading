@@ -475,6 +475,13 @@ mode), and a flag on a stock READY when SPY is EXTENDED or LATE the same way
 Possibly the reverse too: a CALL READY while SPY is extended down = relative
 strength. Not built — ask Saty how he weighs SPX against a single stock.
 
+### ❓ ASK SATY — option expiry for Multi-day / Swing / Position (raised 2026-12-20)
+His written rules cover only 0DTE. Our placeholder (rule of thumb, ~2–3× the
+expected hold): Multi-day 1–2 weeks out, Swing 30–45 days, Position 60–120+
+days; strike near the next level. **Ask:** which expiry and strike does he
+use for each Trading Type, and does he stop on the stock's close or the
+option's price? Working notes: SATY-OPTIONS-EXPIRY-AND-STOPS.md.
+
 ### ⏸ WAIT FOR SATY — Phase Oscillator divergence / exhaustion in the bots (raised 2026-12-20)
 Our study notes are in SATY-KNOWLEDGE.md (Phase Oscillator video section):
 divergence, exhaustion push by push, "don't chase" beyond ±61.8, and
