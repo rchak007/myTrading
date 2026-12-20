@@ -610,6 +610,18 @@ moved down closer to price, (b) ATR has widened in the selloff, or (c) the
 new low was a wick or a one-bar poke (closes only, smoothed). Example:
 close 100 / EMA 110 / ATR 3 → −111; close 98 / EMA 104 / ATR 3.5 → −57.
 
+**One indicator in place of four (his words, roughly).** From his script:
+| On the PO | How it's computed | Classic tool it replaces |
+|---|---|---|
+| The line | (close − 21 EMA) / (3 × ATR) | Keltner Channels |
+| Grey = compression → expansion | Bollinger (±2 stdev) vs an ATR band round the 21 EMA | Bollinger/Keltner squeeze (TTM) |
+| Zones ±23.6 / ±61.8 / ±100 | fixed Fib levels | RSI overbought/oversold (70/30 ≈ ±61.8, 80/20 ≈ ±100) |
+| Green / red | close above / below the 21 EMA | MACD cross |
+| Divergence | read by eye (not marked) | RSI / MACD divergence |
+| Yellow dots | the line LEAVING a zone (back under +61.8 / +100, back over −61.8 / −100) | mean-reversion signal: the stretch is ending |
+RSI for reference: 70 / 30 standard (80 / 20 strict); in uptrends it ranges
+about 40–80, in downtrends about 20–60; "overbought" is not a sell.
+
 **Reading momentum (our study session, 12/20, not yet from Saty):**
 - *Momentum* = how strongly price moves. *Exhaustion* = the move running out
   of push. Judge it **push by push (legs), not candle by candle**: each new
