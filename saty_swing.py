@@ -13,14 +13,22 @@ related data"* — so no option contract is looked up any more.
 2026-12-16: *"change the Swing mode to Hourly chart bars ... Swing-hourly. as i
 saw one of Saty videos. this is just informational anyway"* — Swing now reads
 the same 1-hour bars as Multi-day (Saty's chart for Swing: 1h).
+2026-12-20: *"change Swing mode to 4h bars & position mode should be 1D
+bars"* — Swing now reads 4-hour bars, Position daily bars.
 
-    mode       levels from                   chart bars (ribbon, trigger, TTM)
+    mode       levels from                   chart bars (ribbon, trigger, TTM, PO)
     MULTI-DAY  last week's close, weekly ATR   1-hour (Schwab 30-min rolled up,
                                                regular hours, 9:30 10:30 ...)
-    SWING      last month's close, monthly ATR 1-hour (same bars as Multi-day;
-                                               daily until 2026-12-16)
-    POSITION   last quarter's close, quarterly weekly (built from daily)
+    SWING      last month's close, monthly ATR 4-hour (the 1-hour bars rolled
+                                               up: 9:30-13:30, 13:30-16:00;
+                                               crypto: 00 04 08 ... UTC)
+    POSITION   last quarter's close, quarterly daily
                ATR
+
+COMBINED LINES (2026-12-20, SATY-Trades / SATY-Crypto only; study notes in
+Documentation/SATY-ATR-PIVOT-OSCILLATOR.md — OUR framing, not Saty's rules):
+    combo_line      ATR Levels + Pivot Ribbon + Phase Oscillator, one verdict
+    combo_ttm_line  the same verdict plus the TTM Squeeze (energy / size)
 
 THE SAME RULES AS THE SPX BOT, ONE OR MORE SIZES UP:
     trigger   a CLOSED chart bar past 23.6%
@@ -59,15 +67,16 @@ MODE_INFO = {
     "multiday": {"label": "SATY-MULTI-DAY", "bar": "1-hour", "short": "1h",
                  "period": "week", "anchor": "last week's close",
                  "pfx": "SatyMD_", "ttm": "TTMMD_", "code": "W"},
-    "swing":    {"label": "SATY-SWING", "bar": "1-hour", "short": "1h",
+    "swing":    {"label": "SATY-SWING", "bar": "4-hour", "short": "4h",
                  "period": "month", "anchor": "last month's close",
                  "pfx": "Saty_", "ttm": "TTM_", "code": "M"},
-    "position": {"label": "SATY-POSITION", "bar": "weekly", "short": "W",
+    "position": {"label": "SATY-POSITION", "bar": "daily", "short": "D",
                  "period": "quarter", "anchor": "last quarter's close",
                  "pfx": "SatyPos_", "ttm": "TTMPos_", "code": "Q"},
 }
 FIELDS = ["State", "Side", "Close", "PC", "ATR", "Trig_Up", "Trig_Dn", "618_Up",
-          "618_Dn", "Full_Up", "Full_Dn", "EMA8", "Used", "Why", "Asof"]
+          "618_Dn", "Full_Up", "Full_Dn", "EMA8", "Used", "Why", "Asof",
+          "PO", "PO_Comp", "PO_Div"]
 
 
 def cols(mode: str) -> list[str]:
@@ -132,18 +141,109 @@ def weekly(daily: list[dict], now=None, crypto: bool = False) -> list[dict]:
     return out
 
 
+def divergence(chart: list[dict], po: list, *, recent: int = 5,
+               lookback: int = 40) -> str:
+    """BEAR / BULL / "" — the current push against the previous one.
+
+    BEAR: the highest high of the last `recent` bars tops the previous swing
+    high (a bar higher than the 2 on each side, 6-`lookback` bars back) while
+    the Phase Oscillator at the new high is LOWER than at the old one (and
+    the old one was above 0). BULL is the mirror on lows. Saty's video reads
+    it by eye; this is our stand-in, not his rule.
+    """
+    n = len(chart)
+    if n < recent + 10 or len(po) != n:
+        return ""
+
+    def osc(i):
+        return po[i]["osc"] if po[i] else None
+
+    def check(key, top):
+        better = (lambda a, b: a > b) if top else (lambda a, b: a < b)
+        pick = max if top else min
+        new_i = pick(range(n - recent, n), key=lambda i: chart[i][key])
+        for i in range(n - recent - 1, max(n - lookback, 2) - 1, -1):
+            if i + 2 >= n:
+                continue
+            v = chart[i][key]
+            nb = [chart[j][key] for j in (i - 2, i - 1, i + 1, i + 2)]
+            if all(better(v, x) or v == x for x in nb) and any(better(v, x) for x in nb):
+                a, b = osc(i), osc(new_i)
+                if a is None or b is None:
+                    return False
+                return (better(chart[new_i][key], v) and
+                        (a > 0 and b < a if top else a < 0 and b > a))
+        return False
+
+    if check("high", True):
+        return "BEAR"
+    if check("low", False):
+        return "BULL"
+    return ""
+
+
+def po_fields(chart: list[dict], P: str) -> dict:
+    """Phase Oscillator on the mode's chart bars: value, compression, divergence."""
+    import phase_oscillator as po
+    try:
+        s = po.series(chart)
+        last = next((x for x in reversed(s) if x), None)
+        if not last:
+            return {}
+        bars = list(chart)[-len(s):]
+        return {P + "PO": round(last["osc"], 1), P + "PO_Comp": bool(last["compression"]),
+                P + "PO_Div": divergence(bars, s)}
+    except Exception:                                   # noqa: BLE001
+        return {}
+
+
+def to_4h(hourly: list[dict], crypto: bool = False) -> list[dict]:
+    """COMPLETED 1-hour bars -> COMPLETED 4-hour bars.
+
+    Stocks: TradingView's regular-hours 4h bars, 9:30-13:30 and 13:30-16:00.
+    Crypto: UTC blocks 00 04 08 12 16 20. The last block is kept only once
+    its final hour is in (12:30 / 15:30 ET, or hh+3 UTC).
+    """
+    out, key = [], None
+    for b in hourly:
+        t = b["t"]
+        if crypto:
+            k, last_h = (t.date(), t.hour // 4), (t.hour // 4) * 4 + 3
+            is_last = t.hour == last_h
+        else:
+            m = t.hour * 60 + t.minute
+            if not (OPEN_MIN <= m < CLOSE_MIN):
+                continue
+            blk = 0 if m < 13 * 60 + 30 else 1
+            k = (t.date(), blk)
+            is_last = m == (12 * 60 + 30 if blk == 0 else 15 * 60 + 30)
+        if k != key:
+            out.append({"t": t, "high": b["high"], "low": b["low"],
+                        "close": b["close"], "_done": is_last})
+            key = k
+        else:
+            o = out[-1]
+            o["high"], o["low"] = max(o["high"], b["high"]), min(o["low"], b["low"])
+            o["close"], o["_done"] = b["close"], o["_done"] or is_last
+    if out and not out[-1]["_done"]:
+        out = out[:-1]
+    for o in out:
+        o.pop("_done")
+    return out
+
+
 def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = None,
              now=None, crypto: bool = False) -> dict | None:
     """One ticker's state in one mode. `df` = COMPLETED daily bars (levels,
-    and the weekly chart for Position); `chart` = the 1-hour bars for
-    Multi-day and Swing. None without enough history. Keys carry the mode's
-    prefix."""
+    and the daily chart for Position); `chart` = the 1-hour bars for
+    Multi-day, the 4-hour bars for Swing. None without enough history. Keys
+    carry the mode's prefix."""
     info = MODE_INFO[mode]
     P = info["pfx"]
     df = df.dropna(subset=["High", "Low", "Close"])
     daily = _bars(df)
     if mode == "position":
-        chart = weekly(daily, now, crypto)
+        chart = daily
     if not chart or len(chart) < 51 or len(daily) < 30:
         return None
     last = chart[-1]
@@ -167,10 +267,11 @@ def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = N
            P + "618_Up": _r(L["mid"][0]), P + "618_Dn": _r(L["mid"][1]),
            P + "Full_Up": _r(L["full"][0]), P + "Full_Dn": _r(L["full"][1]),
            P + "EMA8": _r(rib["ema8"]), P + "Asof": stamp, P + "Side": ""}
+    out.update(po_fields(chart, P))
 
     # ATR used = this period's high-low so far / the period's ATR — Saty's
-    # "<Mode> Range ... is N% of ATR". 1-hour bars for the week / month (they
-    # include today; 60 days of them cover the month), daily for the quarter.
+    # "<Mode> Range ... is N% of ATR". 1-hour bars for the week, 4-hour for
+    # the month (they include today), daily for the quarter.
     src = chart if hourly else daily
     key = sl._period_key(asof, info["code"])
     cur = [b for b in src if sl._period_key(b["t"].date(), info["code"]) == key]
@@ -411,7 +512,8 @@ def fetch_crypto_daily(tickers, log=print, now=None) -> dict[str, pd.DataFrame]:
 # rolled up into TradingView's regular-hours hours: 9:30, 10:30 ... 15:30
 # (the last one is half an hour). Cached per ticker and refetched only once a
 # new hourly bar has closed, so a signals cycle inside the same hour is free.
-HOURLY_DAYS = 60             # ~400 hourly bars: plenty for the 48 EMA to settle
+HOURLY_DAYS = 180            # Swing's 4-hour bars need it: ~250 of them
+HOURLY_DAYS_FALLBACK = 60    # if Schwab refuses the longer window
 OPEN_MIN, CLOSE_MIN = 9 * 60 + 30, 16 * 60
 
 
@@ -501,6 +603,7 @@ def fetch_hourly_many(tickers, log=print, client=None, now=None) -> dict[str, li
             end = int(now.timestamp() * 1000)
             candles = []
             for kw in ({"startDate": int((now - timedelta(days=HOURLY_DAYS)).timestamp() * 1000)},
+                       {"startDate": int((now - timedelta(days=HOURLY_DAYS_FALLBACK)).timestamp() * 1000)},
                        {"period": 10}):         # fallback: Schwab's max "day" period
                 try:
                     r = raw.price_history(sym, periodType="day", frequencyType="minute",
@@ -592,23 +695,24 @@ def table_from(data: dict, log=print, hourly: dict | None = None, now=None,
     for t in sorted(set(data) | set(hourly)):
         df = data.get(t)
         row = {"Ticker": t}
+        h1 = hourly.get(t) or []
+        charts = {"multiday": h1, "swing": to_4h(h1, crypto) if h1 else []}
         for mode in MODES:
             info = MODE_INFO[mode]
             chart = None
             try:
                 if df is not None and len(df):
-                    r = evaluate(df, mode, chart=hourly.get(t), now=now, crypto=crypto)
+                    r = evaluate(df, mode, chart=charts.get(mode), now=now, crypto=crypto)
                     row.update(r or {})
             except Exception as e:                      # noqa: BLE001
                 log(f"  SATY {mode}: {t} failed ({e})")
             # TTM Squeeze on the same chart bars. Its own try: a squeeze
             # failure must not cost the SATY read, nor the reverse.
             try:
-                if mode in ("multiday", "swing"):
-                    chart = hourly.get(t)
+                if mode in charts:
+                    chart = charts[mode]
                 elif df is not None and len(df):
-                    d = _bars(df.dropna(subset=["High", "Low", "Close"]))
-                    chart = weekly(d, now, crypto)
+                    chart = _bars(df.dropna(subset=["High", "Low", "Close"]))
                 sq = ttm_squeeze.columns(chart or [], info["bar"])
                 row.update({info["ttm"] + k[len("TTM_"):]: v for k, v in sq.items()})
             except Exception as e:                      # noqa: BLE001
@@ -755,3 +859,167 @@ def holding_hint(row, held_qty: float, mode: str = "swing") -> str:
         return (f"You hold {held_qty:g}: past 61.8% up — a trim zone, not an add "
                 f"zone (next: ±1 ATR {g('Full_Up')}).")
     return ""
+
+
+# ── COMBINED verdicts (2026-12-20) ─────────────────────────────────────
+# Chakravarti: "add 1 line as combined signal of ATR/Ribbon/Oscillator final
+# signal ... CALL or PUT ready & some explanation" and "another combined one
+# which adds the TTM Squeeze too". The order is the one in
+# Documentation/SATY-ATR-PIVOT-OSCILLATOR.md: levels (where) -> ribbon
+# (which way) -> Phase Oscillator (how strong / tiring). OUR framing until
+# Saty says how he combines them; information only.
+def _num(v):
+    try:
+        f = float(v)
+        return None if f != f else f
+    except (TypeError, ValueError):
+        return None
+
+
+def _truthy(v) -> bool:
+    return str(v).strip().lower() in ("true", "1", "yes")
+
+
+def combo(row, mode: str) -> dict | None:
+    """{"key", "side", "text"} for ATR + Ribbon + Phase Oscillator, or None.
+
+    key: GO (READY, all agree) / SETUP (all agree, wait for the 8 EMA dip) /
+         CAUTION (READY or SETUP that the oscillator questions) / LATE /
+         EXTENDED / CHOP / COIL (magenta) / WAIT
+    """
+    info = MODE_INFO[mode]
+    g = _get(row, mode)
+    state = state_of(row, mode)
+    if not state:
+        return None
+    side = str(g("Side") or "").strip()
+    up = side == "CALL"
+    po = _num(g("PO"))
+    comp = _truthy(g("PO_Comp"))
+    div = str(g("PO_Div") or "").strip().upper()
+    div = "" if div == "NAN" else div
+    pot = f"PO {po:+.0f}" if po is not None else "PO —"
+    against = (up and div == "BEAR") or (side == "PUT" and div == "BULL")
+    dword = ("bearish divergence (price made a higher high, PO a lower high)"
+             if div == "BEAR" else
+             "bullish divergence (price made a lower low, PO a higher low)")
+
+    def out(key, text):
+        return {"key": key, "side": side, "text": text}
+
+    if comp and state != "EXTENDED":
+        lean = f" Levels + ribbon lean {side}." if state in ("READY", "SETUP") else ""
+        return out("COIL", f"⚪ WAIT — compression (PO magenta, {pot}): energy is "
+                           f"building; wait for the breakout and its colour.{lean}")
+    if state == "WAIT":
+        return out("WAIT", f"⚪ WAIT — inside the trigger box ({g('Trig_Dn')} – "
+                           f"{g('Trig_Up')}); {pot}. Nothing to do until a "
+                           f"{info['bar']} close outside it.")
+    if state == "TRIGGER":
+        return out("CHOP", f"⚪ NO TRADE — past the {side.lower()} trigger but the "
+                           f"ribbon doesn't agree (chop); {pot}.")
+    tired = f" {dword[0].upper()}{dword[1:]}: the move is tiring." if against else ""
+    if state == "EXTENDED":
+        return out("EXTENDED", f"🟠 DON'T CHASE {side} — already past 61.8% "
+                               f"({g('618_Up' if up else '618_Dn')}); {pot}.{tired}"
+                               + (" If you hold: trim zone / tighten the stop."
+                                  if up else ""))
+    if state == "LATE":
+        return out("LATE", f"🟠 {side} LATE — {_used(g('Used'))}% of the "
+                           f"{info['period']}'s ATR is used; {pot}. Skip a new "
+                           f"entry.{tired}")
+    # READY / SETUP: levels and ribbon agree — what does the oscillator say?
+    stretched = po is not None and (po >= 61.8 if up else po <= -61.8)
+    wrong = po is not None and (po < 0 if up else po > 0)
+    colour = "green" if up else "red"
+    if po is None:
+        return out("CAUTION", f"🟡 {side} {state} — levels + ribbon agree, but no "
+                              f"Phase Oscillator read: only 2 of 3 checked.")
+    if against:
+        return out("CAUTION", f"🟡 {side} {state}, but CAUTION — {dword}. Smaller "
+                              f"size; stop to the 21 EMA instead of the 48.")
+    if stretched:
+        return out("CAUTION", f"🟡 {side} {state}, but STRETCHED — {pot} is beyond "
+                              f"{'+' if up else '-'}61.8: don't chase, wait for a "
+                              f"pullback to the 8 EMA {g('EMA8')}.")
+    if wrong:
+        return out("CAUTION", f"🟡 {side} {state}, but the PO doesn't confirm "
+                              f"({pot}, not {colour}): wait for it to turn {colour}.")
+    if state == "READY":
+        return out("GO", f"🟢 {side} READY — all 3 agree: closed past the trigger, "
+                         f"ribbon stacked {'up' if up else 'down'}, {pot} {colour} "
+                         f"with no divergence. Stop: a {info['bar']} close "
+                         f"{'below' if up else 'above'} {g('PC')}; target 61.8% "
+                         f"{g('618_Up' if up else '618_Dn')}.")
+    return out("SETUP", f"🟡 {side} SETUP — all 3 agree ({pot} {colour}); wait for "
+                        f"a {info['bar']} bar that dips to the 8 EMA {g('EMA8')} "
+                        f"and holds.")
+
+
+def combo_line(row, mode: str) -> str:
+    c = combo(row, mode)
+    return c["text"] if c else ""
+
+
+def combo_ttm_line(row, mode: str) -> str:
+    """combo() plus the TTM Squeeze: is energy stored (ON), released (FIRED),
+    and is its momentum with the trade? The SPX bot already uses it the same
+    way — for SIZE, not as a gate (SATY-KNOWLEDGE, 2026-12-12)."""
+    import ttm_squeeze
+    c = combo(row, mode)
+    if not c:
+        return ""
+    T = MODE_INFO[mode]["ttm"]
+    tg = (lambda k: row.get(T + k) if hasattr(row, "get") else None)
+    st = str(tg("State") or "").strip().upper()
+    if st not in ("ON", "FIRED", "OFF"):
+        return c["text"].split(" — ")[0] + " · TTM: no read"
+    tside = str(tg("Side") or "").strip().upper()          # BULL / BEAR
+    mom = ttm_squeeze.MOMENTUM.get(str(tg("Color") or ""), "")
+    fading = "fading" in mom
+    dots = _used(tg("Dots")) or 0
+    ago = _used(tg("Fired_Ago"))
+    key, side = c["key"], c["side"]
+    want = {"CALL": "BULL", "PUT": "BEAR"}.get(side, "")
+    with_us = bool(want) and tside == want
+    arrow = "up" if tside == "BULL" else "down"
+    head = c["text"].split(" — ")[0]
+
+    if key == "GO":
+        if st == "FIRED" and with_us and not fading:
+            return (f"🟢🟢 STRONG {side} — all 4 agree: squeeze fired {arrow} "
+                    f"{ago} bar(s) ago, momentum building. Full size (the SPX bot "
+                    f"sizes up when the squeeze is on our side).")
+        if st == "ON":
+            return (f"🟢 {side} READY + squeeze ON ({dots} red dots): energy stored; "
+                    f"the histogram leans {tside} ({'with' if with_us else 'against'} "
+                    f"us). A fire {arrow} would add push.")
+        if not with_us:
+            return (f"🟡 {side} READY, but TTM momentum is {mom} (against us): "
+                    f"smaller size.")
+        if fading:
+            return (f"🟡 {side} READY, but TTM momentum is fading: near a "
+                    f"take-profit zone; don't add size.")
+        return (f"🟢 {side} READY — TTM momentum {mom} agrees, no squeeze: "
+                f"normal size.")
+    if key in ("WAIT", "COIL"):
+        if st == "ON":
+            return (f"⚪ WAIT — squeeze ON too ({dots} red dots): coiled. The "
+                    f"histogram leans {tside}; watch for a close past the "
+                    f"{'call' if tside == 'BULL' else 'put'} trigger that way.")
+        if st == "FIRED":
+            return (f"👀 WATCH — squeeze fired {arrow} {ago} bar(s) ago: if a bar "
+                    f"closes past the {'call' if tside == 'BULL' else 'put'} trigger "
+                    f"with the ribbon, it becomes a setup.")
+        return f"{head} — no squeeze, TTM momentum {mom}: nothing building."
+    if st == "ON":
+        note = f"squeeze ON ({dots} red dots): energy building"
+    elif st == "FIRED":
+        note = (f"squeeze fired {arrow} {ago} bar(s) ago "
+                f"({'supports it' if with_us else 'against it'})")
+    else:
+        note = "no squeeze"
+    note += f", momentum {mom}" if mom else ""
+    if fading and key in ("EXTENDED", "LATE") and with_us:
+        note += " — take-profit zone"
+    return f"{head} — {note}."

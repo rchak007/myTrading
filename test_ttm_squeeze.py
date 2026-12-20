@@ -73,8 +73,10 @@ def test_signals_table_carries_ttm_even_without_a_swing_read():
     assert len(tab) == 1
     row = tab.iloc[0]
     assert pd.isna(row["Saty_State"])
-    assert row["TTM_State"] in ("ON", "FIRED", "OFF")
-    assert str(row["TTM_Line"]).strip()
+    # Multi-day reads these bars as 1-hour; Swing rolls them into 4-hour
+    # (2026-12-20), too few here for a squeeze.
+    assert row["TTMMD_State"] in ("ON", "FIRED", "OFF")
+    assert str(row["TTMMD_Line"]).strip()
 
 
 def test_dashboard_row_is_labelled_and_painted_by_state():
@@ -93,7 +95,7 @@ def test_dashboard_row_is_labelled_and_painted_by_state():
     osh._ttm_row(add, marks, "AAA", sig, "swing")
     osh._ttm_row(add, marks, "BBB", sig, "swing")
     osh._ttm_row(add, marks, "ZZZ", sig, "swing")  # no row: nothing written
-    assert rows[0][1] == "TTM SQUEEZE · 1h" and "SQUEEZE ON" in rows[0][2]
+    assert rows[0][1] == "TTM SQUEEZE · 4h" and "SQUEEZE ON" in rows[0][2]
     assert marks["ttm_on"] == [1] and marks["ttm_bear"] == [2]
     assert len(rows) == 2
 

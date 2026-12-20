@@ -40,7 +40,7 @@ def test_ready_lines_have_no_option_and_carry_the_stop():
            "Saty_618_Dn": 77.6, "Saty_Full_Up": 110, "Saty_Full_Dn": 70}
     lines = ss.dashboard_lines(row, "swing")
     assert not any("Option" in ln or "contract" in ln for ln in lines)
-    assert "1-hour close below 90" in lines[2] and "Leans UP" in lines[2]
+    assert "4-hour close below 90" in lines[2] and "Leans UP" in lines[2]
     assert ss.holding_hint(row, 0) == ""
     assert "add or buy back" in ss.holding_hint(row, 10)
     put = {**row, "Saty_Side": "PUT"}
@@ -135,8 +135,10 @@ def test_saty_trades_a_is_ticker_bcd_are_modes_ready_on_multiday_first():
     block = rows[b:names.index("— NOT READY —")]
     assert block[0][1].startswith("🟢 CALL READY")
     assert any("TTM 1h: 🔴 SQUEEZE ON" == r[1] for r in block)
-    assert any("TTM 1h: ⚪ no squeeze" == r[2] for r in block)
-    assert any("TTM W: 🟢 FIRED" == r[3] for r in block)
+    assert any("TTM 4h: ⚪ no squeeze" == r[2] for r in block)
+    assert any("TTM D: 🟢 FIRED" == r[3] for r in block)
+    assert any(r[1].startswith("COMBINED (ATR + Ribbon + PO): ") for r in block)
+    assert any(r[1].startswith("COMBINED + TTM: ") for r in block)
     assert any("You hold 10" in r[1] for r in block)       # TOTAL not doubled
     assert rows[-1][0] == "— NO READ —" and "ZZZ" in rows[-1][1]
 
@@ -245,7 +247,7 @@ def test_table_has_all_three_modes():
     df = _df([100 * 1.002 ** i for i in range(1300)])
     t0 = datetime(2026, 9, 1, 9, 30, tzinfo=ZoneInfo("America/New_York"))
     hourly = [{"t": t0 + timedelta(hours=i), "high": 101 + i * .01,
-               "low": 99 + i * .01, "close": 100 + i * .01} for i in range(300)]
+               "low": 99 + i * .01, "close": 100 + i * .01} for i in range(3000)]
     tab = ss.table_from({"AAA": df}, log=lambda *_: None, hourly={"AAA": hourly},
                         now=datetime(2030, 1, 1, tzinfo=ZoneInfo("America/New_York")))
     r = tab.iloc[0]
@@ -274,6 +276,80 @@ def test_over_70pct_of_month_atr_used_is_late_not_ready():
     if r["Saty_Side"] == "PUT" and r["Saty_State"] not in ("EXTENDED", "TRIGGER"):
         assert r["Saty_State"] == "LATE", r
     assert r["Saty_State"] not in ("READY", "SETUP"), (r, lv["atr"])
+
+
+def test_4h_rollup_stock_blocks_and_drops_the_unfinished_one():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    d0 = datetime(2026, 12, 14, 9, 30, tzinfo=et)
+    h = [{"t": d0 + timedelta(hours=i), "high": 10 + i, "low": 5 + i,
+          "close": 7 + i} for i in range(7)]                # 9:30 ... 15:30
+    b = ss.to_4h(h)
+    assert [x["t"].strftime("%H:%M") for x in b] == ["09:30", "13:30"]
+    assert b[0]["high"] == 13 and b[0]["low"] == 5 and b[0]["close"] == 10
+    assert ss.to_4h(h[:6])[-1]["t"].strftime("%H:%M") == "09:30"   # 15:30 not in yet
+    assert len(ss.to_4h(h[:3])) == 0
+
+
+def test_4h_rollup_crypto_utc_blocks():
+    from datetime import datetime, timedelta, timezone
+    d0 = datetime(2026, 12, 14, 0, 0, tzinfo=timezone.utc)
+    h = [{"t": d0 + timedelta(hours=i), "high": 2, "low": 1, "close": 1.5}
+         for i in range(10)]                                  # 00..09 UTC
+    assert [x["t"].hour for x in ss.to_4h(h, crypto=True)] == [0, 4]
+
+
+def test_divergence_bear_and_bull():
+    def bars(hs):
+        return [{"high": x + 1, "low": x - 1, "close": x} for x in hs]
+    hs = [100] * 10 + [100, 102, 105, 102, 100, 99, 98, 99, 101, 103, 106]
+    po_hi = [{"osc": 50.0}] * len(hs)
+    po_hi = [{"osc": 80.0 if i == 12 else 40.0} for i in range(len(hs))]
+    assert ss.divergence(bars(hs), po_hi) == "BEAR"           # new high, lower PO
+    po_up = [{"osc": 40.0 if i == 12 else 90.0} for i in range(len(hs))]
+    assert ss.divergence(bars(hs), po_up) == ""               # PO confirms
+    ls = [200 - x for x in hs]
+    po_lo = [{"osc": -80.0 if i == 12 else -40.0} for i in range(len(ls))]
+    assert ss.divergence(bars(ls), po_lo) == "BULL"
+
+
+def _combo_row(state, side="CALL", po=30.0, comp=False, div="", **ttm):
+    r = {"Saty_State": state, "Saty_Side": side, "Saty_Why": "x", **_lv("Saty_"),
+         "Saty_EMA8": 101, "Saty_Used": 40, "Saty_PO": po, "Saty_PO_Comp": comp,
+         "Saty_PO_Div": div}
+    r.update({"TTM_" + k: v for k, v in ttm.items()})
+    return r
+
+
+def test_combined_line_verdicts():
+    assert ss.combo_line(_combo_row("READY"), "swing").startswith("🟢 CALL READY — all 3 agree")
+    assert "4-hour close below 100" in ss.combo_line(_combo_row("READY"), "swing")
+    assert "CAUTION" in ss.combo_line(_combo_row("READY", div="BEAR"), "swing")
+    assert "STRETCHED" in ss.combo_line(_combo_row("READY", po=75), "swing")
+    assert "doesn't confirm" in ss.combo_line(_combo_row("READY", po=-5), "swing")
+    assert ss.combo_line(_combo_row("SETUP", "PUT", po=-30), "swing").startswith("🟡 PUT SETUP")
+    assert ss.combo_line(_combo_row("READY", comp=True), "swing").startswith("⚪ WAIT — compression")
+    assert ss.combo_line(_combo_row("WAIT", ""), "swing").startswith("⚪ WAIT — inside")
+    assert ss.combo_line(_combo_row("TRIGGER"), "swing").startswith("⚪ NO TRADE")
+    assert ss.combo_line(_combo_row("EXTENDED"), "swing").startswith("🟠 DON'T CHASE CALL")
+    assert ss.combo_line({}, "swing") == ""
+    assert "only 2 of 3" in ss.combo_line(_combo_row("READY", po=None), "swing")
+
+
+def test_combined_ttm_line_verdicts():
+    go = dict(State="FIRED", Side="BULL", Color="aqua", Dots=0, Fired_Ago=2)
+    assert ss.combo_ttm_line(_combo_row("READY", **go), "swing").startswith("🟢🟢 STRONG CALL")
+    on = dict(State="ON", Side="BULL", Color="aqua", Dots=4)
+    assert "squeeze ON (4 red dots)" in ss.combo_ttm_line(_combo_row("READY", **on), "swing")
+    bad = dict(State="OFF", Side="BEAR", Color="pink", Dots=0)
+    assert "against us" in ss.combo_ttm_line(_combo_row("READY", **bad), "swing")
+    fade = dict(State="OFF", Side="BULL", Color="dark aqua", Dots=0)
+    assert "fading" in ss.combo_ttm_line(_combo_row("READY", **fade), "swing")
+    assert ss.combo_ttm_line(_combo_row("WAIT", "", **on), "swing").startswith("⚪ WAIT — squeeze ON too")
+    fired = dict(State="FIRED", Side="BEAR", Color="pink", Dots=0, Fired_Ago=1)
+    assert ss.combo_ttm_line(_combo_row("WAIT", "", **fired), "swing").startswith("👀 WATCH")
+    assert "TTM: no read" in ss.combo_ttm_line(_combo_row("READY"), "swing")
 
 
 if __name__ == "__main__":

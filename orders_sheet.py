@@ -2753,6 +2753,13 @@ def build_saty_trades(tickers, signals_df, positions=None, updated="",
             sq = saty_swing.ttm_line(row, m)
             lines.append(f"TTM {saty_swing.MODE_INFO[m]['short']}: {sq}" if sq
                          else "TTM: —")
+            # 2026-12-20: two combined verdicts (our framing, not Saty's yet)
+            c1 = saty_swing.combo_line(row, m)
+            if c1:
+                lines.append(f"COMBINED (ATR + Ribbon + PO): {c1}")
+                c2 = saty_swing.combo_ttm_line(row, m)
+                if c2:
+                    lines.append(f"COMBINED + TTM: {c2}")
             cols.append(lines)
         for k in range(max(len(c) for c in cols)):
             rows.append([t if k == 0 else ""] + [c[k] if k < len(c) else "" for c in cols])
