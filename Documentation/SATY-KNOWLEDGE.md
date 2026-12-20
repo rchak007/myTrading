@@ -602,6 +602,45 @@ breakdown to come)
    PO value and zone as context only. No divergence check and no rule; wait
    for his full breakdown.
 
+**Why the PO can make a higher low while price makes a lower low.** No
+volume is involved. PO = (close − 21 EMA) / (3 × ATR) × 100, smoothed over 3
+bars, so it measures how stretched the close is from its average, in
+normal-range units. A lower low can read higher because (a) the 21 EMA has
+moved down closer to price, (b) ATR has widened in the selloff, or (c) the
+new low was a wick or a one-bar poke (closes only, smoothed). Example:
+close 100 / EMA 110 / ATR 3 → −111; close 98 / EMA 104 / ATR 3.5 → −57.
+
+**Reading momentum (our study session, 12/20, not yet from Saty):**
+- *Momentum* = how strongly price moves. *Exhaustion* = the move running out
+  of push. Judge it **push by push (legs), not candle by candle**: each new
+  low lower by less (−10, −6, −2), taking longer, less stretched (PO
+  divergence), wicks at the low, volume drying up or huge with no progress.
+  Steady vs sharp isn't the test; a steady slide can be a healthy trend, and
+  a final sharp flush that snaps back is *capitulation*.
+- **Clues → confirmation → entry with a stop.** Confirmation = a higher low,
+  a break of the last bounce high, the ribbon flipping, price taking back the
+  21 EMA, or the PO leaving the ±61.8 zone.
+- **Sequence at a top:** new price high with a lower PO high (warning) →
+  price stalls and falls → loses the 21 EMA / ribbon flips (confirmation).
+  The flip comes after the high, not at it.
+- **What the PO adds when you already wait for the 21 EMA:**
+  1. Tells you whether a 21 EMA break matters: without divergence it is
+     often a pullback to buy; after divergence it is more likely a real turn.
+  2. An early warning to act on what you hold: don't add or chase at the
+     high, tighten the stop, take some profit, sell a covered call.
+  3. **Don't chase:** above +61.8 (or below −61.8 for shorts) price is
+     stretched; a poor place to start a trade even without divergence.
+  4. Grey = compression = wait (his "10m compression", 12/16).
+- **Stops with divergence (user's own trades):** with no divergence, keep
+  the 48 EMA stop and let it breathe. With divergence, a 48 EMA stop gives
+  back a lot: sell part, move the stop up to the 21 EMA, or exit. The middle
+  path is to sell part and raise the stop on the rest.
+- **Example, META 4h (12/20):** late September to mid-October, price made a
+  higher high while the PO made a lower high (≈+140 → ≈+80), it failed again
+  mid-October, then the ribbon flipped red and META fell into November.
+  December looks similar but unconfirmed (PO peaks ≈90–100 → 82.79, ribbon
+  still bull 3/3): a "watch it", not a sell.
+
 ### Lessons from 12/16/26 (his #notes; he didn't trade — thinkorswim was down)
 1. **10-min = the filter, 3-min = the entry.** "Sideways and choppy in 10m
    compression" = wait; "if you get 10m expansion below [PDC]" = go. The

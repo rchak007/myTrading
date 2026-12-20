@@ -475,6 +475,18 @@ mode), and a flag on a stock READY when SPY is EXTENDED or LATE the same way
 Possibly the reverse too: a CALL READY while SPY is extended down = relative
 strength. Not built — ask Saty how he weighs SPX against a single stock.
 
+### ⏸ WAIT FOR SATY — Phase Oscillator divergence / exhaustion in the bots (raised 2026-12-20)
+Our study notes are in SATY-KNOWLEDGE.md (Phase Oscillator video section):
+divergence, exhaustion push by push, "don't chase" beyond ±61.8, and
+tightening the stop from the 48 to the 21 EMA when divergence shows.
+**User: "later we will codify based on Saty what verdict he gives".** Once
+his video breakdown and lessons say how HE uses it, decide:
+(a) no new entry when the PO is beyond ±61.8 (chasing),
+(b) divergence → trim or raise the stop to the 21 EMA (ties to "short
+leash"; the lower-high exit is OFF since 12/16),
+(c) a divergence line in the emails / Dashboard as information first.
+Nothing built until then.
+
 ### ⏸ WAIT FOR SATY — 0DTE options leaderboard in the bot (raised 2026-12-19)
 His video "Build an Options Leaderboard in thinkorswim": Option Hacker scan
 "SPX Leaderboard" (filters Days to exp + Volume) → today's SPXW contracts
