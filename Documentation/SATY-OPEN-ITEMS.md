@@ -475,6 +475,19 @@ mode), and a flag on a stock READY when SPY is EXTENDED or LATE the same way
 Possibly the reverse too: a CALL READY while SPY is extended down = relative
 strength. Not built — ask Saty how he weighs SPX against a single stock.
 
+### ⏸ WAIT FOR SATY — 0DTE options leaderboard in the bot (raised 2026-12-19)
+His video "Build an Options Leaderboard in thinkorswim": Option Hacker scan
+"SPX Leaderboard" (filters Days to exp + Volume) → today's SPXW contracts
+ranked by volume, with open interest, mark, bid, ask. He hasn't yet said how
+he USES it; the user expects: volume building at support / resistance, and
+how sensitive the premium is.
+**All available from Schwab's chain** (totalVolume, openInterest, bid/ask/mark,
+delta, gamma — option_chain.parse_chain already reads them), so the bot
+needs no thinkorswim tool. Catch: volume is a day running total, so "volume
+rising at a level" needs our own per-bar snapshots. Open interest = last
+night's. Build only after his lesson; first as a logged line, not a rule.
+Overlaps the EOD logger below.
+
 ### 💡 IDEA — EOD paper logger (raised 2026-12-13)
 Saty's EOD notes (SATY-KNOWLEDGE.md §9): during power hour, log the top 10
 SPXW 0DTE contracts by volume each minute, an approximate contract VWAP, a
