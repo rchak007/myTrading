@@ -583,6 +583,25 @@ bot go here and in SATY-OPEN-ITEMS.md.
    past option candles (not tested). Nothing built: wait until his lessons
    show when the option chart drives a decision (see playbook p.40).
 
+**"Saty Phase Oscillator — Putting it all Together"** (first notes; full
+breakdown to come)
+1. **Divergence = price and the Phase Oscillator (PO) disagree.**
+   - *Bullish:* price makes a **lower low**, the PO makes a **higher low**.
+     His example: the bottom after the October downtrend, where the second
+     dip (red candles) went deeper but the PO didn't. Sellers made a new low
+     with less force; it was less stretched from the 21 EMA (Exponential
+     Moving Average), in ATR (Average True Range) units, so the drop was
+     running out of push. The ribbon then flipped green and the uptrend began.
+   - *Bearish:* price makes a **higher high**, the PO makes a **lower high**.
+     On his chart each one came before a pullback.
+2. **A warning, not an entry.** Trends can diverge for a while. Wait for price
+   to confirm: the ribbon flips, price takes back the 21 EMA, or the PO
+   climbs back out of the ±61.8 zone (the boxes on his PO seem to mark those
+   turns).
+3. **Bot:** `phase_oscillator.py` (a port of his Pine script, 12/13) logs the
+   PO value and zone as context only. No divergence check and no rule; wait
+   for his full breakdown.
+
 ### Lessons from 12/16/26 (his #notes; he didn't trade — thinkorswim was down)
 1. **10-min = the filter, 3-min = the entry.** "Sideways and choppy in 10m
    compression" = wait; "if you get 10m expansion below [PDC]" = go. The
