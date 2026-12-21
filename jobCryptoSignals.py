@@ -370,4 +370,13 @@ if __name__ == "__main__":
         main(no_push=args.no_push)
     except Exception as e:
         log(f"FATAL: {repr(e)}")
+
+    # CRYPTO and SATY-Crypto tabs, hourly 24/7 (2026-12-21). After main and
+    # outside its try, so they refresh even when the CSV run fails or returns
+    # early. crypto_sheets.run never raises; this guard covers its import.
+    try:
+        import crypto_sheets
+        crypto_sheets.run(log=log)
+    except Exception as e:
+        log(f"⚠️  crypto sheets failed: {repr(e)}")
         raise

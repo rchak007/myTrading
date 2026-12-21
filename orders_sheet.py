@@ -2925,6 +2925,28 @@ def write_crypto_dashboard(book, positions, log=print, **kw) -> int:
     return len(tickers)
 
 
+def write_saty_crypto(book, log=print) -> bool:
+    """SATY-Crypto: the SATY-Trades read and layout (row 52, A:D) for every
+    crypto name in app.py, CRYPTO_DASHBOARD plus the bots' CRYPTO_TICKERS.
+
+    Chakravarti, 2026-12-11. Prices from Yahoo, as the CRYPTO tab. Called by
+    write_orders_sheet (weekdays, stocks job) and crypto_sheets.py (hourly,
+    24/7). Never raises: a failure costs this tab only.
+    """
+    try:
+        import saty_swing
+        from zoneinfo import ZoneInfo
+        coins = sorted(set(crypto_tickers()) | set(_app_list("CRYPTO_TICKERS")))
+        ctab = saty_swing.compute_crypto_table(coins, log=log)
+        upd = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%a %b %d %I:%M %p PT")
+        write_saty_trades(book, coins, ctab, None, log=log, updated=upd,
+                          tab=SATY_CRYPTO_TAB, crypto=True)
+        return True
+    except Exception as e:                               # noqa: BLE001
+        log(f"⚠️  SATY-Crypto skipped ({type(e).__name__}: {e})")
+        return False
+
+
 def write_dashboard(book, positions: pd.DataFrame, orders_df=None,
                     quotes: dict | None = None, fenced: set | None = None,
                     log=print, signals_df=None, chitra_rows=None,
@@ -3140,19 +3162,8 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
     except Exception as e:                               # noqa: BLE001
         log(f"⚠️  SATY-Trades skipped ({type(e).__name__}: {e})")
 
-    # SATY-Crypto: the same read, same layout (row 52, A:D), for every crypto
-    # name in app.py — CRYPTO_DASHBOARD plus the bots' CRYPTO_TICKERS.
-    # Chakravarti, 2026-12-11. Prices from Yahoo, as the CRYPTO tab.
-    try:
-        import saty_swing
-        from zoneinfo import ZoneInfo
-        coins = sorted(set(crypto_tickers()) | set(_app_list("CRYPTO_TICKERS")))
-        ctab = saty_swing.compute_crypto_table(coins, log=log)
-        upd = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%a %b %d %I:%M %p PT")
-        write_saty_trades(book, coins, ctab, None, log=log, updated=upd,
-                          tab=SATY_CRYPTO_TAB, crypto=True)
-    except Exception as e:                               # noqa: BLE001
-        log(f"⚠️  SATY-Crypto skipped ({type(e).__name__}: {e})")
+    # SATY-Crypto. Also written hourly 24/7 by crypto_sheets.py.
+    write_saty_crypto(book, log=log)
 
     # DUE, wrapped independently for the same reason as the two above.
     try:

@@ -104,7 +104,12 @@ LOGS = {
     # them dead, and no way to read the dead one's log without SSH.
     "engine": STATE_DIR / "order_engine.log",
     "prices": STATE_DIR / "prices_cron.log",
-    "crypto": REPO / "job_crypto.log",
+    # Where the crypto cron line sends stdout (`> ~/crypto_job.log`,
+    # rewritten every hour, so it holds the last run). The repo path below it
+    # was never written by anything; kept as a fallback only.
+    "crypto": next((p for p in (HOME / "crypto_job.log",
+                                REPO / "job_crypto.log") if p.exists()),
+                   HOME / "crypto_job.log"),
     "45":     REPO / "job_45.log",
     "ops":    AUDIT_LOG,
     # The SPX 0DTE paper bot (saty_bot.py). Its own log; stdout.log next to
@@ -367,6 +372,7 @@ PY_VERBS = {
     "note_delete":   (True,  False),
     "notes":         (False, False),
     "run_signals":  (False, False),
+    "run_crypto_sheets": (False, False),
 }
 
 
@@ -894,6 +900,48 @@ def _run_signals() -> tuple[int, str]:
                "Finished when that log shows '⏱ Total runtime'.")
 
 
+def _run_crypto_sheets() -> tuple[int, str]:
+    """Rewrite CRYPTO and SATY-Crypto now; same launch shape as _run_signals.
+
+    The hourly crypto cron already does this 24/7 (2026-12-21); this is for
+    "right now", e.g. straight after a git_pull. Detached, flock -n on the
+    shared job lock, output appended to the crypto log.
+    """
+    import shutil
+    import subprocess as sp
+
+    lock = Path(os.getenv("MYTRADING_JOB_LOCK", "/tmp/jobmytrading.lock"))
+    py = REPO / ".venv" / "bin" / "python"
+    job = REPO / "crypto_sheets.py"
+    if not py.exists():
+        return 1, f"no interpreter at {py}"
+    if not job.exists():
+        return 1, "crypto_sheets.py is not in the repo yet - git_pull first"
+    for tool in ("setsid", "flock"):
+        if not shutil.which(tool):
+            return 1, f"{tool} is not installed — cannot start detached"
+    if sp.run(["flock", "-n", str(lock), "true"],
+              capture_output=True).returncode != 0:
+        return 0, ("busy — the job lock is held (the hourly crypto run or the "
+                   "stocks job). Try again in a few minutes, or check: locks")
+    out = LOGS["crypto"]
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        fh = out.open("a", buffering=1)
+        fh.write(f"\n{'=' * 60}\n{now_str()} run_crypto_sheets (remote_ops)\n")
+        fh.flush()
+    except Exception:                                    # noqa: BLE001
+        fh = None
+    sp.Popen(["setsid", "--fork", "flock", "-n", str(lock), str(py), str(job)],
+             cwd=str(REPO), stdin=sp.DEVNULL,
+             stdout=(fh or sp.DEVNULL), stderr=sp.STDOUT,
+             start_new_session=True)
+    audit(event="crypto_sheets_started", verb="run_crypto_sheets")
+    return 0, ("started: rewriting CRYPTO and SATY-Crypto in the background "
+               "(a few minutes).\n\nProgress:   tail_log  crypto\n"
+               "Finished when it shows 'crypto sheets: 2/2 tab(s)'.")
+
+
 # ---------------------------------------------------------------------
 # SATY: the SPX 0DTE paper bot
 # ---------------------------------------------------------------------
@@ -1176,6 +1224,9 @@ def _run_pyverb(verb: str, arg: str) -> tuple[int, str]:
 
     if verb == "run_signals":
         return _run_signals()
+
+    if verb == "run_crypto_sheets":
+        return _run_crypto_sheets()
 
     if verb.startswith("saty_"):
         return _run_saty(verb, arg)
@@ -1740,6 +1791,7 @@ VERB_DOCS = [
     ("options", "—", "options", "Rebuild the OPTIONS tab now rather than waiting for the next signals run. Reads your short calls and puts from Schwab, merges the rows you typed by hand (SoFi and anything else no API reaches), pulls one option chain per underlying and writes greeks, P/L, verdicts and roll candidates. Columns A-G of that tab are yours; H onward is regenerated."),
     ("reconcile", "—", "reconcile", "Ask Schwab what became of every SUBMITTED order and record it — FILLED / CANCELLED / REJECTED / EXPIRED, with the filled quantity and average price. Places and cancels nothing. The engine runs this itself each cycle; use it to get the answer now. A chained row arms once its parent reads FILLED."),
     ("run_signals", "—", "run_signals", "Rebuild Positions, Cash, Dashboard and the reserve tables now instead of waiting for the next cron. Returns as soon as it LAUNCHES; watch with tail_log stocks."),
+    ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",
      "Add any missing HUMAN columns to the Orders tab (Trigger_ID, "

@@ -20,7 +20,8 @@ All times Pacific. `flock` prevents two jobs writing the same files at once.
 
 | When | Job | Writes | Lock |
 |---|---|---|---|
-| `:00` hourly | `jobCryptoSignals.py` | `crypto_signals.csv` | `-w 600` waits |
+| `:00` hourly, 24/7 | `jobCryptoSignals.py`, then `crypto_sheets.py` | `crypto_signals.csv`; the **CRYPTO** and **SATY-Crypto** tabs (since 2026-12-21, weekends included, no Schwab) | `-w 600` waits |
+| *on demand* | `run_crypto_sheets` verb → `crypto_sheets.py` | CRYPTO + SATY-Crypto now | `-n` skips if busy |
 | `:15`, `:50` Mon–Fri, 01–16h | `jobStocksSignals.py` | signals, orders, cash, reserves CSVs + **both sheet tabs** | `-w 600` waits |
 | *on demand* | `run_signals` verb → `jobStocksSignals.py` | the same, launched detached from the ops sheet | `-n` skips if already running |
 | `*/5` | `gitpush.py` | pushes `jobMyTrading` to GitHub | `-n` skips |
