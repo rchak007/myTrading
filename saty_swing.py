@@ -248,7 +248,7 @@ def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = N
         return None
     last = chart[-1]
     asof = last["t"].date()
-    lv = sl.atr_levels(daily, mode=mode, asof=asof)
+    lv = sl.atr_levels(daily, mode=mode, asof=asof, weekends=crypto)
     if lv is None:
         return None
     rib = sl.ribbon([b["close"] for b in chart])

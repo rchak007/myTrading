@@ -132,7 +132,7 @@ def drop_phantom_bars(daily):
 
 
 def atr_levels(daily, length: int = 14, mode: str = "day",
-               asof=None) -> dict | None:
+               asof=None, weekends: bool = False) -> dict | None:
     """Saty ATR Levels from daily bars, in any Trading Type.
 
     Day (default) is what the SPX bot uses: pass COMPLETED daily bars. For the
@@ -141,8 +141,15 @@ def atr_levels(daily, length: int = 14, mode: str = "day",
 
     Returns {"prev_close", "atr", "mode", "levels": {name: (up, down)}} or
     None if there is not enough history (Long-term needs 15 years).
+
+    weekends=True for CRYPTO: its Saturday and Sunday bars are real sessions.
+    drop_phantom_bars (an SPX fix) threw them away, so a crypto week "closed"
+    on Friday and lost two days of range: AAVE 2026-12-21 anchored on Friday's
+    96.45 with ATR 20.1, where TradingView (Binance) had Sunday's ~94.4 and
+    22.9, and the sheet showed a PUT that TradingView did not.
     """
-    daily = drop_phantom_bars(daily)
+    if not weekends:
+        daily = drop_phantom_bars(daily)
     if mode != "day":
         daily = resample(daily, mode, asof)
     if len(daily) < length + 1:

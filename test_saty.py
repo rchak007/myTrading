@@ -925,6 +925,24 @@ def test_schwab_fake_sunday_bar_is_dropped_from_the_atr():
     assert sl.atr_levels(with_fake)["atr"] == sl.atr_levels(bars)["atr"] == 10.0
 
 
+def test_crypto_keeps_weekend_bars_for_the_weekly_close():
+    """2026-12-21, AAVE: dropping Sat/Sun anchored the crypto week on Friday's
+    close and shrank its ATR. With weekends=True the week closes on Sunday."""
+    import saty_levels as sl
+    bars, d = [], datetime(2026, 9, 7)               # a Monday, 7-day weeks
+    while d < datetime(2026, 12, 21):
+        sun = d.weekday() == 6
+        bars.append({"t": d, "high": 130.0 if sun else 105.0,
+                     "low": 95.0, "close": 120.0 if sun else 100.0})
+        d += timedelta(days=1)
+    asof = datetime(2026, 12, 22).date()
+    stock = sl.atr_levels(bars, mode="multiday", asof=asof)
+    coin = sl.atr_levels(bars, mode="multiday", asof=asof, weekends=True)
+    assert stock["prev_close"] == 100.0              # Friday
+    assert coin["prev_close"] == 120.0               # Sunday
+    assert coin["atr"] > stock["atr"]
+
+
 def test_trades_only_summary_email_has_bought_sold_trigger_stop_targets():
     """User, 2026-12-16: a separate end-of-day email with only BOUGHT / SOLD,
     plus where it entered, the stop, targets, trigger and strike."""
