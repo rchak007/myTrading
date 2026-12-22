@@ -796,7 +796,7 @@ def test_three_minute_bot_rolls_one_minute_bars_and_keeps_its_own_folder():
 
 def test_ops_pick_one_or_both_bots():
     import remote_ops as ro
-    assert ro._saty_args("") == ([10, 3, "tw"], [])
+    assert ro._saty_args("") == ([10, 3, "tw", "wr"], [])
     assert ro._saty_args("PUT 3") == ([3], ["PUT"])
     assert ro._saty_args("10") == ([10], [])
     assert ro._saty_dir(3).name == "saty-3m" and ro._saty_dir(10) == ro.SATY_DIR
@@ -1009,19 +1009,23 @@ def test_time_warp_ribbon_uses_closed_10min_bars_against_the_3min_close():
     assert b.WARP_MIN is None and b.STATE_DIR.name == "saty"
 
 
-def test_ops_launcher_knows_three_bots_and_keeps_their_processes_apart():
+def test_ops_launcher_knows_four_bots_and_keeps_their_processes_apart():
     import re
     import remote_ops as r
-    assert r.SATY_BARS == (10, 3, "tw")
-    assert r._saty_args("tw")[0] == ["tw"] and r._saty_args("")[0] == [10, 3, "tw"]
+    assert r.SATY_BARS == (10, 3, "tw", "wr")
+    assert r._saty_args("tw")[0] == ["tw"] and r._saty_args("")[0] == [10, 3, "tw", "wr"]
+    assert r._saty_args("wr")[0] == ["wr"]
     assert r._saty_cli("tw") == ["--bar", "3", "--warp", "10"]
+    assert r._saty_cli("wr") == ["--bar", "3", "--wr"]
     bot = str(r.REPO / "saty_bot.py")
     assert re.search(r._saty_pattern(3), bot + " --bar 3")
     assert not re.search(r._saty_pattern(3), bot + " --bar 3 --warp 10")
+    assert not re.search(r._saty_pattern(3), bot + " --bar 3 --wr")
     assert re.search(r._saty_pattern("tw"), bot + " --bar 3 --warp 10")
-    assert len({r._saty_lock(b) for b in r.SATY_BARS}) == 3
-    assert len({r._saty_dir(b) for b in r.SATY_BARS}) == 3
-    assert "satytw" in r.LOGS
+    assert re.search(r._saty_pattern("wr"), bot + " --bar 3 --wr")
+    assert len({r._saty_lock(b) for b in r.SATY_BARS}) == 4
+    assert len({r._saty_dir(b) for b in r.SATY_BARS}) == 4
+    assert "satytw" in r.LOGS and "satywr" in r.LOGS
 
 
 if __name__ == "__main__":

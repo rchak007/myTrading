@@ -85,8 +85,10 @@ TICK_S = 30
 WARPS = {3: (10,)}             # TIME WARP pairs allowed: 3-min candles + 10-min ribbon
 
 
-def state_dir_for(bar_min: int, warp: int | None = None) -> Path:
+def state_dir_for(bar_min: int, warp: int | None = None, wr: bool = False) -> Path:
     """10-min keeps the original folder so its history (trades.csv) carries on."""
+    if wr:
+        return STATE_BASE / f"saty-{bar_min}m-wr"
     if warp:
         return STATE_BASE / f"saty-{bar_min}m-tw{warp}"
     return STATE_BASE / ("saty" if bar_min == 10 else f"saty-{bar_min}m")
@@ -94,17 +96,21 @@ def state_dir_for(bar_min: int, warp: int | None = None) -> Path:
 
 BAR_MIN = 10
 WARP_MIN: int | None = None    # Time Warp: the ribbon's bar length (None = BAR_MIN)
+WR = False                     # Wave Rider paper bot (wave_rider.py), 3-min only
 STATE_DIR = state_dir_for(BAR_MIN)
 
 
-def configure(bar_min: int, warp: int | None = None):
+def configure(bar_min: int, warp: int | None = None, wr: bool = False):
     """Point this module at one bot. Called once, before anything else."""
-    global BAR_MIN, WARP_MIN, STATE_DIR
+    global BAR_MIN, WARP_MIN, STATE_DIR, WR
     if bar_min not in BARS:
         raise ValueError(f"bar must be one of {BARS}, not {bar_min}")
     if warp and warp not in WARPS.get(bar_min, ()):
         raise ValueError(f"Time Warp {bar_min}/{warp} is not one of {WARPS}")
-    BAR_MIN, WARP_MIN, STATE_DIR = bar_min, (warp or None), state_dir_for(bar_min, warp)
+    if wr and (bar_min != 3 or warp):
+        raise ValueError("Wave Rider runs on 3-min bars only, without Time Warp")
+    BAR_MIN, WARP_MIN, WR = bar_min, (warp or None), bool(wr)
+    STATE_DIR = state_dir_for(bar_min, warp, wr)
 
 
 def bar_label() -> str:
@@ -1082,11 +1088,16 @@ def main() -> int:
                     help="bar length in minutes: 10 (default) or 3")
     ap.add_argument("--warp", type=int, default=None,
                     help="TIME WARP: the ribbon's bar length (only 10, with --bar 3)")
+    ap.add_argument("--wr", action="store_true",
+                    help="WAVE RIDER paper bot (wave_rider.py), with --bar 3")
     a = ap.parse_args()
-    configure(a.bar, a.warp)
+    configure(a.bar, a.warp, a.wr)
     if a.check:
         return check()
     try:
+        if WR:
+            import wave_rider
+            return wave_rider.run(sys.modules[__name__], preview=a.preview)
         return run(preview=a.preview)
     except Exception as e:                               # noqa: BLE001
         import traceback

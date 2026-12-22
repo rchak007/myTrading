@@ -117,6 +117,7 @@ LOGS = {
     "saty":   STATE_DIR / "saty" / "bot.log",          # the 10-min bot
     "saty3":  STATE_DIR / "saty-3m" / "bot.log",       # the 3-min bot
     "satytw": STATE_DIR / "saty-3m-tw10" / "bot.log",  # 3-min candles, 10-min ribbon
+    "satywr": STATE_DIR / "saty-3m-wr" / "bot.log",    # Wave Rider paper bot
 }
 
 # Directories you may pass to ls. Same rule: key in, path out.
@@ -958,30 +959,44 @@ SATY_MAX_LAUNCHES = 30               # per day; a crash loop must not run foreve
 # bars, each with its own folder, lock, done-marker and email thread.
 # A third since 2026-12-16, "tw": Saty's TIME WARP - 3-min candles with the
 # 10-min ribbon (saty_bot.py --bar 3 --warp 10).
-SATY_BARS = (10, 3, "tw")
+# A fourth since 2026-12-22, "wr": WAVE RIDER (wave_rider.py), someone else's
+# add-on to Saty's ribbon, paper only, run for comparison (saty_bot.py --bar 3 --wr).
+SATY_BARS = (10, 3, "tw", "wr")
 
 
 def _saty_key(bar):
-    return "tw" if str(bar).lower() == "tw" else int(bar)
+    b = str(bar).lower()
+    return b if b in ("tw", "wr") else int(bar)
 
 
 def _saty_name(bar) -> str:
-    return "3m/10m Time Warp" if _saty_key(bar) == "tw" else f"{bar}-min"
+    b = _saty_key(bar)
+    return ("3m/10m Time Warp" if b == "tw" else "3-min Wave Rider" if b == "wr"
+            else f"{bar}-min")
 
 
 def _saty_cli(bar) -> list[str]:
-    return ["--bar", "3", "--warp", "10"] if _saty_key(bar) == "tw" else ["--bar", str(bar)]
+    b = _saty_key(bar)
+    if b == "tw":
+        return ["--bar", "3", "--warp", "10"]
+    if b == "wr":
+        return ["--bar", "3", "--wr"]
+    return ["--bar", str(bar)]
 
 
 def _saty_logkey(bar) -> str:
     b = _saty_key(bar)
-    return "satytw" if b == "tw" else ("saty" if b == 10 else f"saty{b}")
+    return ("satytw" if b == "tw" else "satywr" if b == "wr"
+            else ("saty" if b == 10 else f"saty{b}"))
 
 
 def _saty_configure(bar):
     import saty_bot
-    if _saty_key(bar) == "tw":
+    b = _saty_key(bar)
+    if b == "tw":
         saty_bot.configure(3, 10)
+    elif b == "wr":
+        saty_bot.configure(3, wr=True)
     else:
         saty_bot.configure(int(bar))
     return saty_bot
@@ -991,6 +1006,8 @@ def _saty_dir(bar) -> Path:
     b = _saty_key(bar)
     if b == "tw":
         return STATE_DIR / "saty-3m-tw10"
+    if b == "wr":
+        return STATE_DIR / "saty-3m-wr"
     return SATY_DIR if b == 10 else STATE_DIR / f"saty-{b}m"
 
 
@@ -998,6 +1015,8 @@ def _saty_lock(bar) -> Path:
     b = _saty_key(bar)
     if b == "tw":
         return Path("/tmp/saty_bot_3m_tw10.lock")
+    if b == "wr":
+        return Path("/tmp/saty_bot_3m_wr.lock")
     return SATY_LOCK if b == 10 else Path(f"/tmp/saty_bot_{b}m.lock")
 
 
@@ -1009,6 +1028,8 @@ def _saty_pattern(bar) -> str:
     b = _saty_key(bar)
     if b == "tw":
         return f"{bot} --bar 3 --warp 10$"
+    if b == "wr":
+        return f"{bot} --bar 3 --wr$"
     return f"{bot}( --bar 10)?$" if b == 10 else f"{bot} --bar {b}$"
 
 
@@ -1032,6 +1053,8 @@ def _saty_args(arg: str) -> tuple[list[int], list[str]]:
             bars.append(int(t))
         elif t in ("TW", "WARP", "TIMEWARP"):
             bars.append("tw")
+        elif t in ("WR", "WAVE", "WAVERIDER"):
+            bars.append("wr")
         else:
             rest.append(tok)
     return ([b for b in SATY_BARS if b in bars] or list(SATY_BARS)), rest
@@ -1116,7 +1139,19 @@ def _saty_status_one(bar: int) -> list[str]:
     out = [f"── {_saty_name(bar)} bot ── running: {'YES' if _saty_running(bar) else 'no'}   "
            f"enabled: {f'no (saty_on {bar})' if (d / 'disabled').exists() else 'yes'}"]
     states = sorted(d.glob("state-*.json"))
-    if states:
+    wr = sorted(d.glob("wr-*.json"))
+    if wr:
+        try:
+            w = _json.loads(wr[-1].read_text())
+            out.append(f"{wr[-1].stem[3:]}: strike {w.get('strike')}, "
+                       f"{len(w.get('events', []))} BUY/SELL event(s)")
+            for ev in w.get("events", [])[-4:]:
+                out.append(f"  {ev.get('type')} {ev.get('side')} "
+                           f"{ev.get('price', ev.get('exit'))} {ev.get('at', ev.get('exit_at'))}"
+                           + (f" ({ev.get('why')})" if ev.get("why") else ""))
+        except (OSError, ValueError):
+            out.append("wave rider state unreadable")
+    elif states:
         whole = _json.loads(states[-1].read_text())
         e, meta = whole["engine"], whole.get("meta", {})
         out.append(f"{states[-1].stem[6:]}: phase {e['phase']}, "
@@ -1225,7 +1260,7 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
             return 2, ("saty_paper takes CALL, PUT or nothing (= follow the ribbon), "
                        "and optionally 10, 3 or tw for one bot:  saty_paper  PUT 3")
         out = []
-        for b in bars:
+        for b in [x for x in bars if x != "wr"]:     # Wave Rider takes no manual trades
             saty_bot = _saty_configure(b)
             day = saty_bot.now_et().date()
             saty_bot.STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1901,17 +1936,17 @@ VERB_DOCS = [
     ("orders_doc", "—", "orders_doc", "Rebuild the howOrdersWork tab in the ORDERS book — every column, both trigger kinds, all four Qty forms, chaining and the status vocabulary."),
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
-    ("saty_status", "blank, 10, 3 or tw", "saty_status", "SPX 0DTE paper bots (10-min, 3-min and tw = Time Warp 3m/10m; add 10, 3 or tw for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
+    ("saty_status", "blank, 10, 3, tw or wr", "saty_status", "SPX 0DTE paper bots (10-min, 3-min, tw = Time Warp 3m/10m, wr = Wave Rider; add 10, 3, tw or wr for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
     ("cc_setup", "—", "cc_setup", "Lay out the CC-CSP tab in the ORDERS book: analytics in rows 1-4 (CC total, CSP total, all, average per month, last month, this month, open rows, SoFi / Schwab totals), headers in row 6, monthly totals in O:S. Safe to re-run: it rewrites only the headers and formulas, never a trade row."),
     ("cc_add", "rows: DATE, ACCT, TICKER, CC|CSP, SELL|BUY, QTY, STRIKE, EXPIRY, PRICE [, PREMIUM] [, STATUS] [, NOTES]; several rows separated by ;", "cc_add  2026-01-05, SoFi, AAPL, CSP, SELL, 1, 200, 2026-01-16, 1.25", "Append covered-call / cash-secured-put rows to CC-CSP. PREMIUM blank = price x 100 x qty (+ sell, - buy); give the broker's net when you have it. STATUS defaults to Open for SELL, Closed for BUY (others: Expired, Assigned, Rolled). A roll = BUY old + SELL new. All rows are checked first; one bad row writes nothing. A row already in the tab is skipped. Writes only CC-CSP."),
     ("gex", "blank or SYMBOL; optional DAYS (1-60)", "gex  SPY 14", "Read-only GEX (gamma exposure) estimate from Schwab's option chain, default SPX over the next 30 days: total net GEX (positive = calmer / pinned, negative = bigger swings), the gamma flip price, call wall, put wall and the biggest strikes. Naive free model: last night's open interest, assumes dealers long calls / short puts. Informational only; no bot uses it. Places nothing."),
     ("saty_check", "blank, 3 or tw", "saty_check  3", "Read-only: today's Saty ATR levels, the live ribbon (10-min; 3-min with 3; tw = 3-min candles vs the 10-min ribbon) and an at-the-money SPXW quote. Compare with TradingView. Sends no email."),
     ("saty_paper", "CALL, PUT or blank; then 10, 3 or tw", "saty_paper  PUT 3", "Force ONE manual paper trade now (1 contract, nearest $5 SPXW strike at the mid) in all three bots, or only the 10 / 3 / tw one. Blank side = follow that bot's ribbon. Managed by the same exits (-50%, 61.8%, +1 ATR, 3:55 flat); the 4 PM email shows what was invested and the P&L. Paper only - no order is sent."),
-    ("saty_restart", "blank, 10, 3 or tw", "saty_restart", "All three bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp), or only 10 / 3 / tw. Stop the running paper bot and start it again on the latest pulled code. Keeps today's steps and any open paper trade; unsent step emails go out."),
-    ("saty_start", "blank, 10, 3 or tw", "saty_start  3", "All three bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp), or only 10 / 3 / tw. Start the paper bot now (it normally starts itself weekdays from 06:00 PT). Paper only: it has no code that can place an order."),
-    ("saty_off", "blank, 10, 3 or tw", "saty_off  3", "All three bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp), or only 10 / 3 / tw. Stop the paper bot and keep it from auto-starting."),
-    ("saty_on", "blank, 10, 3 or tw", "saty_on  3", "All three bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp), or only 10 / 3 / tw. Let the paper bot auto-start again on weekdays from 06:00 PT."),
+    ("saty_restart", "blank, 10, 3, tw or wr", "saty_restart", "All four bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp, wr = Wave Rider paper bot), or only 10 / 3 / tw / wr. Stop the running paper bot and start it again on the latest pulled code. Keeps today's steps and any open paper trade; unsent step emails go out."),
+    ("saty_start", "blank, 10, 3, tw or wr", "saty_start  3", "All four bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp, wr = Wave Rider paper bot), or only 10 / 3 / tw / wr. Start the paper bot now (it normally starts itself weekdays from 06:00 PT). Paper only: it has no code that can place an order."),
+    ("saty_off", "blank, 10, 3, tw or wr", "saty_off  3", "All four bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp, wr = Wave Rider paper bot), or only 10 / 3 / tw / wr. Stop the paper bot and keep it from auto-starting."),
+    ("saty_on", "blank, 10, 3, tw or wr", "saty_on  3", "All four bots (10-min, 3-min, tw = 3-min candles + 10-min ribbon Time Warp, wr = Wave Rider paper bot), or only 10 / 3 / tw / wr. Let the paper bot auto-start again on weekdays from 06:00 PT."),
     ("verbs_doc", "—", "verbs_doc", "Rebuild this tab from the code. Run it after a new verb is added."),
 ]
 
