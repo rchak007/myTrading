@@ -1,0 +1,91 @@
+// mySATY Check v2 — our own TradingView checklist for Saty's setup.
+// Saved 2026-12-22 from TradingView (it used to live only there).
+//
+// WHAT IT IS: a checklist on the UNDERLYING's chart (SPX, a stock, a coin),
+// no entries or exits. It mirrors the bot's setup rules so the chart and the
+// bots agree:
+//   - trigger close: close past prev period close ± 23.6% of its ATR(14),
+//     and not already past 61.8%          (saty_engine steps 5 and 12)
+//   - stacked 3 bars: close ≥ 8 ≥ 21 ≥ 48 EMA (PUT: mirror)   (step 6-7)
+//   - fan: |8 EMA − 48 EMA| ≥ 3% of the period ATR             (step 7)
+//   - ATR used: this period's high−low ≤ 70% of its ATR        (step 8)
+// "ATR mode" picks the period: Day = SPX 0DTE bot, Multiday / Swing /
+// Position = the SATY-Trades and SATY-Crypto columns (week / month / quarter).
+// Read it on the same bars as the mode: Day on 3/10-min, Multiday 1-hour,
+// Swing 4-hour, Position daily.
+//
+// Not to be confused with "Saty Pivot Ribbon Pro + Wave Rider" (someone
+// else's add-on, reviewed 2026-12-22): that one trades breakouts on the
+// option's own chart and does not require the SPX trigger.
+// ─────────────────────────────────────────────────────────────────────────
+
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © (author's TradingView handle — left out of this public repo)
+
+//@version=5
+indicator("mySATY Check v2 - stack / fan / ATR used / setups", overlay = true)
+mode    = input.string("Day", "ATR mode", options = ["Day", "Multiday", "Swing", "Position"])
+minFan  = input.float(3.0,  "Min fan (% of ATR)")
+maxUsed = input.float(70.0, "Max ATR used (%)")
+tz      = input.string("America/Los_Angeles", "Time zone for 'Last setup'")
+tf = mode == "Day" ? "D" : mode == "Multiday" ? "W" : mode == "Swing" ? "M" : "3M"
+
+// Saty levels: previous period's close and ATR
+atr = request.security(syminfo.tickerid, tf, ta.atr(14)[1], lookahead = barmerge.lookahead_on)
+pc  = request.security(syminfo.tickerid, tf, close[1],      lookahead = barmerge.lookahead_on)
+trigUp = pc + 0.236 * atr
+trigDn = pc - 0.236 * atr
+midUp  = pc + 0.618 * atr
+midDn  = pc - 0.618 * atr
+
+// Ribbon
+e8  = ta.ema(close, 8)
+e21 = ta.ema(close, 21)
+e48 = ta.ema(close, 48)
+bullN = math.sum(close >= e8 and e8 >= e21 and e21 >= e48 ? 1 : 0, 3)
+bearN = math.sum(close <= e8 and e8 <= e21 and e21 <= e48 ? 1 : 0, 3)
+fan   = math.abs(e8 - e48) / atr * 100
+
+// Range used this period
+var float ph = na
+var float pl = na
+if timeframe.change(tf)
+    ph := high
+    pl := low
+else
+    ph := math.max(nz(ph, high), high)
+    pl := math.min(nz(pl, low), low)
+used = (ph - pl) / atr * 100
+
+// A setup = trigger close + stacked 3 bars + fanned + under 70% used + not past 61.8%
+callSetup = close > trigUp and close < midUp and bullN == 3 and fan >= minFan and used <= maxUsed
+putSetup  = close < trigDn and close > midDn and bearN == 3 and fan >= minFan and used <= maxUsed
+newCall = barstate.isconfirmed and callSetup and not callSetup[1]
+newPut  = barstate.isconfirmed and putSetup  and not putSetup[1]
+plotshape(newCall, "CALL setup", shape.triangleup,   location.belowbar, color.green, size = size.tiny, text = "CALL")
+plotshape(newPut,  "PUT setup",  shape.triangledown, location.abovebar, color.red,   size = size.tiny, text = "PUT")
+
+var int    lastT    = na
+var string lastSide = ""
+if timeframe.change(tf)
+    lastT := na
+    lastSide := ""
+if newCall or newPut
+    lastT := time
+    lastSide := newCall ? "CALL" : "PUT"
+
+// Box: judge the last CLOSED bar (the live bar is still forming)
+i = barstate.isrealtime and not barstate.isconfirmed ? 1 : 0
+var table t = table.new(position.bottom_right, 2, 5, border_width = 1)
+if barstate.islast
+    sideNow = callSetup[i] ? "CALL OK" : putSetup[i] ? "PUT OK" : "NO SETUP"
+    table.cell(t, 0, 0, "Stacked (3 bars)", text_color = color.white, bgcolor = color.gray)
+    table.cell(t, 1, 0, "Bull " + str.tostring(bullN[i]) + "/3  Bear " + str.tostring(bearN[i]) + "/3", text_color = color.white, bgcolor = (bullN[i] == 3 or bearN[i] == 3) ? color.green : color.red)
+    table.cell(t, 0, 1, "Fan 8↔48", text_color = color.white, bgcolor = color.gray)
+    table.cell(t, 1, 1, str.tostring(fan[i], "#.0") + "% of ATR", text_color = color.white, bgcolor = fan[i] >= minFan ? color.green : color.red)
+    table.cell(t, 0, 2, "ATR used (" + mode + ")", text_color = color.white, bgcolor = color.gray)
+    table.cell(t, 1, 2, str.tostring(used, "#") + "%", text_color = color.white, bgcolor = used <= maxUsed ? color.green : color.red)
+    table.cell(t, 0, 3, "Verdict (last closed bar)", text_color = color.white, bgcolor = color.gray)
+    table.cell(t, 1, 3, sideNow, text_color = color.white, bgcolor = sideNow == "NO SETUP" ? color.red : color.green)
+    table.cell(t, 0, 4, "Last setup", text_color = color.white, bgcolor = color.gray)
+    table.cell(t, 1, 4, na(lastT) ? "none this period" : lastSide + " " + str.format_time(lastT, mode == "Day" ? "HH:mm" : "MMM dd", tz), text_color = color.white, bgcolor = na(lastT) ? color.gray : (lastSide == "CALL" ? color.green : color.red))
