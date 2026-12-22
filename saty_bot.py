@@ -240,8 +240,10 @@ class Market:
         px, _ = extract_price(entry)
         return px
 
-    def option(self, side: str, strike: int, day: date) -> dict | None:
-        """Today's SPXW contract at exactly this strike: bid/ask/mid."""
+    def option(self, side: str, strike: int, day: date,
+               root: str = "$SPX", prefix: str = "SPXW") -> dict | None:
+        """Today's SPXW contract at exactly this strike: bid/ask/mid.
+        root/prefix pick another underlying (SPY for saty_live)."""
         import option_chain as oc
         try:
             fn = next((getattr(self.raw, n) for n in
@@ -250,7 +252,7 @@ class Market:
             if fn is None:
                 log("no option-chain method on this schwabdev client")
                 return None
-            r = fn("$SPX", contractType=side, strike=strike,
+            r = fn(root, contractType=side, strike=strike,
                    fromDate=day.isoformat(), toDate=day.isoformat())
             body = r.json() if hasattr(r, "json") else r
             chain = oc.parse_chain(body or {})
@@ -261,11 +263,21 @@ class Market:
         for c in chain["contracts"]:
             if (c["right"] == right and c["expiry"] == day.isoformat()
                     and abs((c["strike"] or 0) - strike) < 0.01
-                    and c["symbol"].replace(" ", "").startswith("SPXW")
+                    and c["symbol"].replace(" ", "").startswith(prefix)
                     and c["bid"] is not None and c["ask"]):
                 return {"symbol": c["symbol"].strip(), "bid": c["bid"],
-                        "ask": c["ask"], "mid": (c["bid"] + c["ask"]) / 2}
+                        "ask": c["ask"], "mid": (c["bid"] + c["ask"]) / 2,
+                        "strike": c["strike"]}
         return None
+
+    def spy_option(self, side: str, day: date, strike=None) -> dict | None:
+        """Today's SPY contract: at `strike`, or nearest SPY's price ($1)."""
+        if strike is None:
+            px = self.last("SPY")
+            if not px:
+                return None
+            strike = int(round(px))
+        return self.option(side, strike, day, root="SPY", prefix="SPY")
 
 
 # ── premarket inputs ────────────────────────────────────────────────────
@@ -423,7 +435,7 @@ STEP_RULES = {
 TITLE_RULES = {
     "Holding": "Posted when the open trade flips between profit and loss",
     "Stop raised": "SPX reached 78.6%: the runner stop tightens",
-    "LIVE SPY": "REAL order (saty_live.py): 2 SPY on CALL entries, 1 out at GG if in profit, rest at 61.8% or any exit",
+    "LIVE SPY": "REAL order (saty_live.py): 2 SPY 0DTE contracts, same side as the paper trade; 1 out when it trims at 61.8%, the rest on its exit",
     "TTM Squeeze": "Squeeze on our side at the trigger → 4 contracts instead of 2",
     "Restarted": "-",
     "Context": "Log only, never blocks: overnight / pre-market high-low, prior day high-low, VIX",
@@ -885,15 +897,15 @@ def run(preview: bool = False) -> int:
     def quote(side, strike):
         return mkt.option(side, strike, day)
 
-    # REAL SPY share orders (saty_live.py), 3-min bot only, OFF unless armed
-    # with saty_live_on. Built every run; does nothing while unarmed.
+    # REAL SPY 0DTE option orders (saty_live.py), 3-min bot only, OFF unless
+    # armed with saty_live_on. Built every run; does nothing while unarmed.
     live = None
     if BAR_MIN == 3 and not WARP_MIN and not preview:
         try:
             import saty_live
             live = saty_live.Live(
-                STATE_DIR, saty_live.SchwabPlacer(mkt.wrapper, mkt.raw, log=log),
-                price=lambda: mkt.last("SPY"), log=log)
+                STATE_DIR, saty_live.SchwabBroker(mkt.wrapper, mkt.raw, log=log),
+                quote=mkt.spy_option, log=log)
         except Exception as e:                           # noqa: BLE001
             log(f"LIVE: not available ({type(e).__name__}: {e})")
 
@@ -1003,8 +1015,15 @@ def run(preview: bool = False) -> int:
             break
         time.sleep(TICK_S)
 
-    if live is not None:            # belt: never leave shares after the loop
-        live.sync(now_et(), eng, mkt.last("$SPX"))
+    # Belt: after the loop, keep settling any live sell for up to ~5 minutes
+    # so a 3:55 exit is not left working when the session ends.
+    for _ in range(10):
+        if live is None:
+            break
+        live.sync(now_et(), eng)
+        if not live.st or live.st.get("open") is None or live.st.get("halted"):
+            break
+        time.sleep(TICK_S)
     if eng.s["trades"]:
         append_trades(eng)
     flush_mail(eng, meta, preview)

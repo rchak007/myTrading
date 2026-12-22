@@ -2,8 +2,8 @@
 """
 test_saty_live.py
 =================
-Live SPY share mirroring of the 3-min SATY bot. A fake engine and a fake
-broker: nothing here reaches Schwab.
+Live SPY 0DTE option copying of the 3-min SATY bot's paper trade. A fake
+engine, a fake broker and a fake clock: nothing here reaches Schwab.
 """
 import json
 import sys
@@ -15,25 +15,22 @@ sys.path.insert(0, "/home/chakravarti/github/myTrading")
 import saty_live as L           # noqa: E402
 
 NOW = datetime(2026, 12, 22, 10, 0)
-LEVELS = {"gg": (6038.2, 5961.8), "mid": (6061.8, 5938.2),
-          "full": (6100.0, 5900.0), "trigger": (6023.6, 5976.4)}
 
 
 class Eng:
     def __init__(self):
-        self.s = {"open": None, "trades": [], "levels": LEVELS, "steps": []}
-
-    def lv(self, name, side):
-        up, down = self.s["levels"][name]
-        return up if side == "CALL" else down
+        self.s = {"open": None, "trades": [], "steps": [], "half_size": False}
 
     def step(self, n, now, text, title=None):
         self.s["steps"].append(text)
 
-    def enter(self, side="CALL", spx=6030.0, manual=False):
-        self.s["trades"].append({"side": side, "spx_entry": spx, "trimmed": False,
-                                 "exit": None, "manual": manual, "why": None})
+    def enter(self, side="CALL", manual=False):
+        self.s["trades"].append({"side": side, "trimmed": False, "exit": None,
+                                 "manual": manual, "why": None})
         self.s["open"] = len(self.s["trades"]) - 1
+
+    def trim(self):
+        self.s["trades"][self.s["open"]]["trimmed"] = True
 
     def exit(self, why="STOPPED"):
         self.s["trades"][self.s["open"]].update(exit=1.0, why=why)
@@ -41,139 +38,258 @@ class Eng:
 
 
 class Broker:
-    def __init__(self, status="OK"):
-        self.orders, self.status = [], status
+    """mode: fill (fills at the limit) | hang (works for ever) | reject |
+    unknown. partial=N fills only N of the first order."""
 
-    def place(self, side, qty):
-        self.orders.append((side, qty))
-        return self.status, "fake"
+    def __init__(self, mode="fill", partial=None):
+        self.mode, self.partial = mode, partial
+        self.placed, self.orders, self.cancelled = [], {}, []
+
+    def place(self, body):
+        if self.mode == "reject":
+            return "NOT_PLACED", "rejected", ""
+        if self.mode == "unknown":
+            self.placed.append(body)
+            return "UNKNOWN", "timeout", ""
+        oid = str(len(self.placed) + 1)
+        self.placed.append(body)
+        leg = body["orderLegCollection"][0]
+        q = leg["quantity"]
+        if self.partial is not None and oid == "1":
+            q = self.partial
+        self.orders[oid] = {"status": "WORKING" if self.mode == "hang" else "FILLED",
+                            "qty": 0 if self.mode == "hang" else q,
+                            "px": float(body["price"])}
+        return "OK", f"order {oid}", oid
+
+    def status(self, oid):
+        o = self.orders[oid]
+        return o["status"], o["qty"], o["px"]
+
+    def cancel(self, oid):
+        self.cancelled.append(oid)
+        self.orders[oid]["status"] = "CANCELED"
+        return True
+
+    def legs(self):
+        return [(b["orderLegCollection"][0]["instruction"],
+                 b["orderLegCollection"][0]["quantity"], b["price"])
+                for b in self.placed]
 
 
-def setup(armed=True, status="OK"):
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def setup(armed=True, **kw):
     d = Path(tempfile.mkdtemp())
     if armed:
         L.arm_path(d).write_text(json.dumps({"on": True}))
-    spy = {"px": 600.0}
-    b = Broker(status)
-    live = L.Live(d, b, price=lambda: spy["px"], log=lambda m: None)
-    return live, b, Eng(), spy, d
+    b, clock = Broker(**kw), Clock()
+    px = {"bid": 1.00, "ask": 1.02}
+
+    def quote(side, day, strike=None):
+        return {"symbol": f"SPY   261222{side[0]}00680000", "strike": strike or 680,
+                "bid": px["bid"], "ask": px["ask"]}
+
+    live = L.Live(d, b, quote, log=lambda m: None, clock=clock)
+    return live, b, Eng(), px, clock, d
 
 
 def test_unarmed_places_nothing():
-    live, b, e, _, _ = setup(armed=False)
+    live, b, e, *_ = setup(armed=False)
     e.enter()
-    live.sync(NOW, e, 6030.0)
-    assert b.orders == []
+    live.sync(NOW, e)
+    assert b.placed == []
 
 
-def test_gg_then_618_two_sells():
-    live, b, e, spy, _ = setup()
-    e.enter(spx=6030.0)
-    live.sync(NOW, e, 6030.0)
-    assert b.orders == [("BUY", 2)]
-    spy["px"] = 601.0
-    live.sync(NOW, e, 6039.0)                     # past GG, in profit
-    assert b.orders[-1] == ("SELL", 1)
-    live.sync(NOW, e, 6045.0)                     # no second GG sale
-    assert len(b.orders) == 2
-    spy["px"] = 603.0
-    live.sync(NOW, e, 6062.0)                     # 61.8%
-    assert b.orders[-1] == ("SELL", 1) and len(b.orders) == 3
-    assert live.st["open"] is None
-    assert live.st["trades"][0]["pnl"] == 4.0     # +1 and +3
+def test_call_buy_trim_runner_exit():
+    live, b, e, px, *_ = setup()
+    e.enter("CALL")
+    live.sync(NOW, e)                              # buy at the ask
+    live.sync(NOW, e)                              # fill booked
+    assert b.legs() == [("BUY_TO_OPEN", 2, "1.02")]
+    assert live.st["trades"][0]["held"] == 2
+    leg = b.placed[0]["orderLegCollection"][0]
+    assert leg["instrument"]["assetType"] == "OPTION"
+    px["bid"] = 1.50
+    e.trim()
+    live.sync(NOW, e)                              # sell 1 at the bid
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 1, "1.50")
+    live.sync(NOW, e)                              # runner: no more sells
+    assert len(b.placed) == 2
+    px["bid"] = 2.00
+    e.exit("RUNNER EXIT")
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 1, "2.00")
+    t = live.st["trades"][0]
+    assert live.st["open"] is None and t["held"] == 0
+    assert t["pnl"] == round((1.50 - 1.02) * 100 + (2.00 - 1.02) * 100, 2)
 
 
-def test_entry_past_gg_holds_both_for_618():
-    live, b, e, spy, _ = setup()
-    e.enter(spx=6040.0)
-    live.sync(NOW, e, 6040.0)
-    spy["px"] = 601.0
-    live.sync(NOW, e, 6045.0)
-    assert b.orders == [("BUY", 2)]
-    live.sync(NOW, e, 6062.0)
-    assert b.orders[-1] == ("SELL", 2)
+def test_put_trades_too():
+    live, b, e, *_ = setup()
+    e.enter("PUT")
+    live.sync(NOW, e)
+    assert b.legs() == [("BUY_TO_OPEN", 2, "1.02")]
+    assert "P0068" in b.placed[0]["orderLegCollection"][0]["instrument"]["symbol"]
 
 
-def test_gg_not_in_profit_waits():
-    live, b, e, spy, _ = setup()
+def test_exit_before_trim_sells_both():
+    live, b, e, *_ = setup()
     e.enter()
-    live.sync(NOW, e, 6030.0)
-    spy["px"] = 599.5
-    live.sync(NOW, e, 6039.0)
-    assert b.orders == [("BUY", 2)]
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    e.exit("STOPPED: 48 EMA")
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 2, "1.00")
 
 
-def test_bot_exit_sells_everything():
-    live, b, e, _, _ = setup()
+def test_half_size_is_one_contract_and_it_runs():
+    live, b, e, *_ = setup()
+    e.s["half_size"] = True
     e.enter()
-    live.sync(NOW, e, 6030.0)
-    e.exit("TIME STOP")
-    live.sync(NOW, e, 6025.0)
-    assert b.orders[-1] == ("SELL", 2)
-    assert live.st["open"] is None
-
-
-def test_put_and_manual_place_nothing():
-    live, b, e, _, _ = setup()
-    e.enter(side="PUT", spx=5970.0)
-    live.sync(NOW, e, 5970.0)
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    e.trim()
+    live.sync(NOW, e)
+    assert b.legs() == [("BUY_TO_OPEN", 1, "1.02")]   # no trim sale
     e.exit()
-    e.enter(manual=True)
-    live.sync(NOW, e, 6030.0)
-    assert b.orders == []
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 1, "1.00")
+
+
+def test_unfilled_buy_is_cancelled_and_dropped():
+    live, b, e, _, clock, _ = setup(mode="hang")
+    e.enter()
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.cancelled == []
+    clock.t += L.ORDER_WAIT_S
+    live.sync(NOW, e)
+    assert b.cancelled == ["1"]
+    assert live.st["open"] is None and live.st["trades"] == []
+    live.sync(NOW, e)                              # same paper trade: no retry
+    assert len(b.placed) == 1
+
+
+def test_unfilled_sell_is_resent_at_the_new_bid():
+    live, b, e, px, clock, _ = setup()
+    e.enter()
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    b.mode = "hang"
+    e.exit()
+    live.sync(NOW, e)                              # sell 2 @ 1.00, hangs
+    clock.t += L.ORDER_WAIT_S
+    px["bid"] = 0.90
+    live.sync(NOW, e)                              # cancelled
+    live.sync(NOW, e)                              # re-sent
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 2, "0.90")
+
+
+def test_partial_buy_keeps_what_filled():
+    live, b, e, _, clock, _ = setup(partial=1)
+    b.orders = {}
+    e.enter()
+    live.sync(NOW, e)
+    b.orders["1"]["status"] = "WORKING"            # 1 of 2 filled, rest working
+    clock.t += L.ORDER_WAIT_S
+    live.sync(NOW, e)
+    assert live.st["trades"][0]["held"] == 1
+    e.exit()
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 1, "1.00")
 
 
 def test_unknown_outcome_halts_and_never_retries():
-    live, b, e, _, _ = setup(status="UNKNOWN")
+    live, b, e, *_ = setup(mode="unknown")
     e.enter()
-    live.sync(NOW, e, 6030.0)
+    live.sync(NOW, e)
     e.exit()
     e.enter()
-    live.sync(NOW, e, 6030.0)
-    assert b.orders == [("BUY", 2)]
-    assert live.st["halted"]
+    live.sync(NOW, e)
+    assert len(b.placed) == 1 and live.st["halted"]
+
+
+def test_manual_trades_are_not_copied():
+    live, b, e, *_ = setup()
+    e.enter(manual=True)
+    live.sync(NOW, e)
+    assert b.placed == []
 
 
 def test_daily_limit_two_trades():
-    live, b, e, _, _ = setup()
+    live, b, e, *_ = setup()
     for _ in range(3):
         e.enter()
-        live.sync(NOW, e, 6030.0)
+        live.sync(NOW, e)
+        live.sync(NOW, e)
         e.exit()
-        live.sync(NOW, e, 6025.0)
-    assert b.orders.count(("BUY", 2)) == 2
+        live.sync(NOW, e)
+        live.sync(NOW, e)
+    assert [x[0] for x in b.legs()].count("BUY_TO_OPEN") == 2
 
 
-def test_state_survives_a_restart():
-    live, b, e, _, d = setup()
+def test_restart_mid_trade_does_not_buy_again():
+    live, b, e, *_, d = setup()
     e.enter()
-    live.sync(NOW, e, 6030.0)
-    live2 = L.Live(d, b, price=lambda: 600.0, log=lambda m: None)
-    live2.sync(NOW, e, 6030.0)                    # must not buy again
-    assert b.orders == [("BUY", 2)]
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    live2 = L.Live(d, b, live.quote, log=lambda m: None, clock=live.clock)
+    live2.sync(NOW, e)
+    assert len(b.placed) == 1
     e.exit()
-    live2.sync(NOW, e, 6025.0)
-    assert b.orders[-1] == ("SELL", 2)
+    live2.sync(NOW, e)
+    assert b.legs()[-1][0] == "SELL_TO_CLOSE"
 
 
-def test_rejected_sells_halt_after_three():
-    live, b, e, _, _ = setup()
+def test_restart_while_sending_halts():
+    live, b, e, *_, d = setup()
     e.enter()
-    live.sync(NOW, e, 6030.0)
-    b.status = "NOT_PLACED"
-    e.exit()
-    for _ in range(5):
-        live.sync(NOW, e, 6025.0)
-    assert b.orders.count(("SELL", 2)) == 3
-    assert "sell by hand" in live.st["halted"]
+    live._load(NOW.date().isoformat())
+    live.st["seen"].append(0)
+    live.st["trades"].append({"engine_idx": 0, "side": "CALL", "symbol": "X",
+                              "strike": 680, "want": 2, "held": 0, "cost": 0.0,
+                              "fill": None, "trimmed": False, "sold": [],
+                              "pnl": None, "sell_tries": 0,
+                              "order": {"instr": "BUY_TO_OPEN", "qty": 2, "px": 1.0,
+                                        "why": "", "id": None, "sent": 0,
+                                        "state": "SENDING"}})
+    live.st["open"] = 0
+    live._save()
+    live2 = L.Live(d, b, live.quote, log=lambda m: None, clock=live.clock)
+    live2.sync(NOW, e)
+    assert live2.st["halted"] and b.placed == []
 
 
-def test_market_order_payload():
-    o = L.market_order("BUY", 2)
-    assert o["orderType"] == "MARKET" and o["duration"] == "DAY"
-    leg = o["orderLegCollection"][0]
-    assert leg == {"instruction": "BUY", "quantity": 2,
-                   "instrument": {"symbol": "SPY", "assetType": "EQUITY"}}
+def test_old_shares_state_file_loads():
+    live, b, e, *_, d = setup()
+    (d / f"live-{NOW.date()}.json").write_text(json.dumps(
+        {"trades": [], "open": None, "halted": None, "seen": [0]}))
+    e.enter()                                      # idx 0 already seen
+    live.sync(NOW, e)
+    assert b.placed == []
+
+
+def test_option_order_payload():
+    o = L.option_order("BUY_TO_OPEN", 2, "SPY   261222C00680000", 1.234)
+    assert o["orderType"] == "LIMIT" and o["duration"] == "DAY"
+    assert o["price"] == "1.23"
+    assert o["orderLegCollection"][0]["instrument"]["assetType"] == "OPTION"
+    for bad in (("SELL", 1, "S", 1.0), ("BUY_TO_OPEN", 0, "S", 1.0),
+                ("BUY_TO_OPEN", 1, "", 1.0), ("BUY_TO_OPEN", 1, "S", 0)):
+        try:
+            L.option_order(*bad)
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
 
 
 if __name__ == "__main__":
@@ -183,8 +299,8 @@ if __name__ == "__main__":
             try:
                 fn()
                 print(f"  ok  {name}")
-            except AssertionError as e:
+            except Exception as e:             # noqa: BLE001
                 fails += 1
-                print(f"FAIL  {name}: {e!r}")
+                print(f"FAIL  {name}: {type(e).__name__}: {e!r}")
     print(f"\n{fails} failure(s)")
     sys.exit(1 if fails else 0)

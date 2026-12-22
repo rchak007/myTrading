@@ -1,56 +1,64 @@
 #!/usr/bin/env python3
 """
-saty_live.py — REAL SPY share orders that follow the 3-min SATY bot
-====================================================================
+saty_live.py — REAL SPY 0DTE option orders that follow the 3-min SATY bot
+==========================================================================
 
-Chakravarti, 2026-12-21: *"tomorrow on the 3 min bot in my charles Schwab
-account i want to start with SPY only 2 shares. 1 sell at GG itself if we
-already in profit and other sell at Golden Fib which is 61.8%. This is
-account ending 431."* Options orders come later.
+Chakravarti, 2026-12-22: *"we only do call & put — we size 2 contracts ...
+so we can sell 1 on profit & leave other to run"*. SPY options (about a tenth
+of SPX's price), contract 1 out at 61.8%, contract 2 runs. Account ...431.
 
 THIS PLACES REAL ORDERS. Everything else in the SATY bot is paper.
 
-WHAT IT DOES
-  The 3-min bot (saty_engine) keeps making its paper SPX option trades
-  exactly as before. After every tick, sync() looks at the bot's trade and
-  mirrors it with SPY shares:
+WHAT IT DOES — a copy of the paper bot's own trade
+  The 3-min bot (saty_engine) keeps making its paper SPXW trade exactly as
+  before; its levels, entries and exits all come from SPX. sync() runs after
+  every tick and copies what the paper trade just did:
 
-    bot opens a CALL trade   → BUY 2 SPY (market)
-    SPX reaches 38.2% (GG)   → SELL 1 if SPY is above our buy price. Skipped
-                               if the entry was already at/past GG: then
-                               both shares wait for 61.8%.
-    SPX reaches 61.8%        → SELL whatever is left. No runner.
-    bot exits for any reason → SELL whatever is left (48 EMA / prev close
-                               stop, lower-high exit, time stop, 3:55 flat).
+    paper BUY (CALL or PUT)     → BUY TO OPEN 2 SPY 0DTE contracts, same side,
+                                  strike nearest SPY's price
+    paper TRIM at 61.8%         → SELL TO CLOSE 1 (also on the bot's
+                                  lower-high "sell half")
+    paper EXIT, any reason      → SELL TO CLOSE the rest (48 EMA / prev close
+                                  stop, runner stops, +1 ATR, time stop,
+                                  3:55 flat)
 
-  PUT setups: logged, no order (shares only make money on CALLs; no short).
-  MANUAL paper trades (saty_paper): never mirrored.
+  Half-size days (VIX / news): 1 contract, which is then the runner.
+  MANUAL paper trades (saty_paper): never copied.
+
+ORDERS
+  LIMIT, DAY. Buys at the ASK, sells at the BID: marketable, so they fill at
+  once in a normal market, but never at a price worse than the quote.
+  An order still working after ORDER_WAIT_S is cancelled: a buy is then
+  dropped (no chasing the entry), a sell is re-sent at the new bid.
 
 SAFETY
-  - OFF unless armed: the file  <3-min bot dir>/live.json  (ops verb
-    saty_live_on / saty_live_off). Only the 3-min bot, not Time Warp.
-  - 2 live trades or 2 live losses per day, then no more live entries
-    (the paper bot carries on).
-  - NEVER RETRIES an order whose outcome is unknown (timeout, odd status).
-    Live trading halts for the day and says so; check the account by hand.
-    Retrying an unknown submit is how 2 shares become 4.
-  - Its own state per day (live-YYYY-MM-DD.json), written BEFORE each order,
-    so a restarted bot knows what it already holds.
-  - If the bot process dies mid-trade the shares stay in the account.
-    Nothing here can sell them until the bot runs again.
+  - OFF unless armed: <3-min bot dir>/live.json (verbs saty_live_on / _off).
+  - 2 live trades or 2 live losses a day, then no more live entries.
+  - An order whose outcome is unknown (timeout, odd reply) or a cancel that
+    fails HALTS live trading for the day. Never retried: retrying an unknown
+    submit is how 2 contracts become 4. Check the account by hand.
+  - State saved per day (live-YYYY-MM-DD.json) BEFORE each order, so a
+    restarted bot knows what it holds and what is working.
+  - If the bot process dies holding contracts, they stay open. SPY 0DTE
+    options expire at today's close: sell them by hand.
 """
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
-SYMBOL = "SPY"
-SHARES = 2
+UNDERLYING = "SPY"
+CONTRACTS = 2
 ACCT = "431"
 MAX_LIVE_TRADES = 2
 MAX_LIVE_LOSSES = 2
-MAX_SELL_FAILS = 3      # rejected sells in a row before halting
+ORDER_WAIT_S = 45            # a limit still working after this is cancelled
+MAX_SELL_TRIES = 6           # re-sent sells before halting "sell by hand"
+
+DONE = {"FILLED"}
+DEAD = {"CANCELED", "CANCELLED", "REJECTED", "EXPIRED", "REPLACED"}
 
 
 def arm_path(state_dir: Path) -> Path:
@@ -59,82 +67,129 @@ def arm_path(state_dir: Path) -> Path:
 
 def armed(state_dir: Path) -> dict | None:
     """The arm file's settings, or None when live trading is off."""
-    p = arm_path(state_dir)
     try:
-        cfg = json.loads(p.read_text())
+        cfg = json.loads(arm_path(state_dir).read_text())
     except (OSError, ValueError):
         return None
-    if not cfg.get("on"):
-        return None
-    return cfg
+    return cfg if cfg.get("on") else None
 
 
-def market_order(side: str, qty: int, symbol: str = SYMBOL) -> dict:
-    """Schwab payload: a plain DAY market order for shares. Pure."""
-    if side not in ("BUY", "SELL") or int(qty) <= 0:
-        raise ValueError(f"bad order {side} {qty}")
+def option_order(instruction: str, qty: int, symbol: str, price: float) -> dict:
+    """Schwab payload: one option leg, LIMIT, DAY. Pure."""
+    if instruction not in ("BUY_TO_OPEN", "SELL_TO_CLOSE") or int(qty) <= 0:
+        raise ValueError(f"bad order {instruction} {qty}")
+    if not symbol or not price or price <= 0:
+        raise ValueError(f"no symbol/price ({symbol!r}, {price!r})")
     return {
-        "orderType": "MARKET",
+        "orderType": "LIMIT",
         "session": "NORMAL",
         "duration": "DAY",
+        "price": f"{price:.2f}",
         "orderStrategyType": "SINGLE",
         "orderLegCollection": [{
-            "instruction": side,
+            "instruction": instruction,
             "quantity": int(qty),
-            "instrument": {"symbol": symbol, "assetType": "EQUITY"},
+            "instrument": {"symbol": symbol, "assetType": "OPTION"},
         }],
     }
 
 
-class SchwabPlacer:
-    """place(side, qty) -> (status, note). status: OK | NOT_PLACED | UNKNOWN."""
+def fill_of(o: dict) -> tuple[float, float | None]:
+    """(filled quantity, average price) of a Schwab order dict."""
+    try:
+        from order_reconcile import fill_details
+        return fill_details(o)
+    except Exception:                                    # noqa: BLE001
+        return float(o.get("filledQuantity") or 0), None
+
+
+class SchwabBroker:
+    """The three calls this needs. Each returns (status, note, extra)."""
 
     def __init__(self, wrapper, raw, acct: str = ACCT, log=print):
         self.wrapper, self.raw, self.acct, self.log = wrapper, raw, acct, log
         self._hash = None
 
-    def _account_hash(self):
+    def _h(self):
         if not self._hash:
             from order_engine import _account_hash
             self._hash = _account_hash(self.wrapper, self.acct, log=self.log)
         return self._hash
 
-    def place(self, side: str, qty: int) -> tuple[str, str]:
+    def place(self, body: dict) -> tuple[str, str, str]:
+        """-> (OK | NOT_PLACED | UNKNOWN, note, order_id)."""
         place = getattr(self.raw, "place_order", None)
         if not callable(place):
-            return "NOT_PLACED", "this schwabdev client has no place_order()"
-        h = self._account_hash()
+            return "NOT_PLACED", "this schwabdev client has no place_order()", ""
+        h = self._h()
         if not h:
-            return "NOT_PLACED", f"no account hash for ...{self.acct}"
-        body = market_order(side, qty)
+            return "NOT_PLACED", f"no account hash for ...{self.acct}", ""
         try:
             resp = place(h, body)
         except Exception as e:                           # noqa: BLE001
-            return "UNKNOWN", f"{type(e).__name__}: {e}"
+            return "UNKNOWN", f"{type(e).__name__}: {e}", ""
         code = getattr(resp, "status_code", None)
         if code not in (200, 201):
             text = str(getattr(resp, "text", ""))[:200]
-            # A 4xx is a clean rejection; anything else we cannot be sure of.
             if isinstance(code, int) and 400 <= code < 500:
-                return "NOT_PLACED", f"REJECTED HTTP {code} {text}"
-            return "UNKNOWN", f"HTTP {code} {text}"
+                return "NOT_PLACED", f"REJECTED HTTP {code} {text}", ""
+            return "UNKNOWN", f"HTTP {code} {text}", ""
         oid = ""
         try:
             loc = (getattr(resp, "headers", {}) or {}).get("Location", "")
             oid = str(loc).rstrip("/").rsplit("/", 1)[-1] if loc else ""
         except Exception:                                # noqa: BLE001
             pass
-        return "OK", f"Schwab order {oid or '(no id returned)'}"
+        if not oid:
+            return "UNKNOWN", "placed but Schwab returned no order id", ""
+        return "OK", f"Schwab order {oid}", oid
+
+    def status(self, oid: str) -> tuple[str, float, float | None]:
+        """-> (Schwab status or '', filled qty, avg fill price)."""
+        h = self._h()
+        for name in ("order_details", "get_order", "order"):
+            fn = getattr(self.raw, name, None)
+            if callable(fn) and h:
+                try:
+                    r = fn(h, oid)
+                    o = r.json() if hasattr(r, "json") else r
+                    if isinstance(o, dict) and o.get("status"):
+                        q, px = fill_of(o)
+                        return str(o["status"]).upper(), q, px
+                except Exception as e:                   # noqa: BLE001
+                    self.log(f"LIVE: {name}({oid}) failed: {type(e).__name__}: {e}")
+                break
+        try:
+            import stocks_orders
+            for o in stocks_orders.fetch_schwab_orders(self.wrapper, days_back=1,
+                                                       log=lambda m: None):
+                if str(o.get("orderId")) == str(oid):
+                    q, px = fill_of(o)
+                    return str(o.get("status") or "").upper(), q, px
+        except Exception as e:                           # noqa: BLE001
+            self.log(f"LIVE: order lookup failed: {type(e).__name__}: {e}")
+        return "", 0.0, None
+
+    def cancel(self, oid: str) -> bool:
+        try:
+            from order_engine import cancel_order
+            ok, note = cancel_order(self.wrapper, self.acct, oid, log=self.log)
+            return ok
+        except Exception:                                # noqa: BLE001
+            return False
 
 
 class Live:
-    """Mirrors the engine's open trade with SPY shares. Never raises."""
+    """Copies the engine's open trade with SPY options. Never raises.
 
-    def __init__(self, state_dir: Path, placer, price, log=print):
+    broker: .place(body) / .status(oid) / .cancel(oid)
+    quote:  (side, day, strike=None) -> {"symbol","strike","bid","ask"} for
+            today's SPY contract at `strike` (None = nearest the money)
+    """
+
+    def __init__(self, state_dir: Path, broker, quote, log=print, clock=time.time):
         self.dir = Path(state_dir)
-        self.placer = placer          # .place(side, qty) -> (status, note)
-        self.price = price            # () -> SPY last, or None
-        self.log = log
+        self.broker, self.quote, self.log, self.clock = broker, quote, log, clock
         self.day = None
         self.st: dict = {}
 
@@ -160,139 +215,196 @@ class Live:
         except OSError as e:
             self.log(f"LIVE: could not save state: {e}")
 
-    def _say(self, eng, now, n, text):
+    def _say(self, eng, now, text):
         self.log("LIVE: " + text)
         try:
-            eng.step(n, now, "🔴 LIVE SPY: " + text, title="LIVE SPY")
+            eng.step(15, now, "🔴 LIVE SPY: " + text, title="LIVE SPY")
         except Exception:                                # noqa: BLE001
             pass
+
+    def _halt(self, eng, now, why):
+        self.st["halted"] = why
+        self._save()
+        self._say(eng, now, "⛔ HALTED for today: " + why)
 
     def losses(self) -> int:
         return sum(1 for t in self.st["trades"] if (t.get("pnl") or 0) < 0)
 
-    # ── orders ───────────────────────────────────────────────────────────
-    def _order(self, eng, now, side, qty, why) -> bool:
-        """Place one order. Records intent first. False = not done."""
-        lt = self.st["trades"][self.st["open"]] if self.st["open"] is not None else None
-        px = self.price()
-        rec = {"side": side, "qty": qty, "why": why, "at": now.isoformat(),
-               "spy": px, "status": "SENDING"}
-        if lt is not None:
-            lt.setdefault("orders", []).append(rec)
-        self._save()
-        status, note = self.placer.place(side, qty)
-        rec.update(status=status, note=note)
-        if status == "UNKNOWN":
-            self.st["halted"] = (f"{side} {qty} {SYMBOL} outcome UNKNOWN ({note}). "
-                                 f"Check account ...{ACCT} by hand.")
-            self._save()
-            self._say(eng, now, 15, "⛔ HALTED for today: " + self.st["halted"])
-            return False
-        if status != "OK":
-            if side == "SELL" and lt is not None:
-                lt["sell_fails"] = lt.get("sell_fails", 0) + 1
-                if lt["sell_fails"] >= MAX_SELL_FAILS:
-                    self.st["halted"] = (f"SELL {qty} {SYMBOL} rejected "
-                                         f"{lt['sell_fails']} times ({note}). Still "
-                                         f"holding {lt['shares']}: sell by hand in ...{ACCT}.")
-                    self._save()
-                    self._say(eng, now, 15, "⛔ HALTED for today: " + self.st["halted"])
-                    return False
-            self._save()
-            self._say(eng, now, 15, f"{side} {qty} {SYMBOL} NOT placed: {note}. "
-                      + ("Will try again next tick." if side == "SELL" else
-                         "No live trade this time."))
-            return False
-        self._save()
-        self._say(eng, now, 15, f"{side} {qty} {SYMBOL} at market (~${px or 0:.2f}) "
-                  f"in ...{ACCT}: {why}. {note}.")
-        return True
-
-    # ── the one entry point ──────────────────────────────────────────────
-    def sync(self, now: datetime, eng, spx: float | None) -> None:
+    # ── entry point ──────────────────────────────────────────────────────
+    def sync(self, now: datetime, eng, spx: float | None = None) -> None:
         try:
-            self._sync(now, eng, spx)
+            self._load(now.date().isoformat())
+            if self.st.get("halted"):
+                return
+            if self.st["open"] is not None:
+                self._manage(now, eng)
+            else:
+                self._maybe_enter(now, eng)
         except Exception as e:                           # noqa: BLE001
             self.log(f"LIVE: sync failed: {type(e).__name__}: {e}")
 
-    def _sync(self, now, eng, spx):
-        self._load(now.date().isoformat())
+    def _maybe_enter(self, now, eng):
         s = eng.s
-        if self.st["open"] is not None:
-            self._manage(now, eng, spx)
-            return
-        if s.get("open") is None or self.st.get("halted"):
-            return
-        idx = s["open"]
-        if idx in self.st["seen"]:
+        idx = s.get("open")
+        if idx is None or idx in self.st["seen"]:
             return
         tr = s["trades"][idx]
         self.st["seen"].append(idx)
-        if tr.get("manual"):
-            self._save()
-            return
-        if not armed(self.dir):
-            self._save()
-            return
-        if tr["side"] != "CALL":
-            self._save()
-            self._say(eng, now, 15, "PUT setup: shares are CALL-only, no order.")
+        self._save()
+        if tr.get("manual") or not armed(self.dir):
             return
         if (len(self.st["trades"]) >= MAX_LIVE_TRADES
                 or self.losses() >= MAX_LIVE_LOSSES):
-            self._save()
-            self._say(eng, now, 15, f"daily limit reached ({len(self.st['trades'])} "
+            self._say(eng, now, f"daily limit reached ({len(self.st['trades'])} "
                       f"trade(s), {self.losses()} loss(es)): no live order.")
             return
-        gg = eng.lv("gg", "CALL")
-        self.st["trades"].append({
-            "engine_idx": idx, "shares": 0, "fill": None,
-            "gg": gg, "gg_skip": tr["spx_entry"] >= gg, "gg_sold": False,
-            "sold": [], "pnl": None, "opened": now.isoformat()})
+        side = tr["side"]
+        q = self.quote(side, now.date())
+        if not q or not q.get("ask"):
+            self._say(eng, now, f"no SPY {side} quote: no live trade this time.")
+            return
+        qty = 1 if s.get("half_size") else CONTRACTS
+        lt = {"engine_idx": idx, "side": side, "symbol": q["symbol"],
+              "strike": q.get("strike"), "want": qty, "held": 0, "cost": 0.0,
+              "fill": None, "trimmed": False, "sold": [], "pnl": None,
+              "order": None, "sell_tries": 0, "opened": now.isoformat()}
+        self.st["trades"].append(lt)
         self.st["open"] = len(self.st["trades"]) - 1
-        if self._order(eng, now, "BUY", SHARES, "the 3-min bot entered a CALL"):
-            lt = self.st["trades"][self.st["open"]]
-            lt["shares"], lt["fill"] = SHARES, self.price()
-            if lt["gg_skip"]:
-                self._say(eng, now, 15, f"entry SPX {tr['spx_entry']:.2f} already at/past "
-                          f"GG {gg:.2f}: both shares wait for 61.8%.")
-            self._save()
-        else:
-            self.st["trades"].pop()
-            self.st["open"] = None
-            self._save()
+        self._send(eng, now, lt, "BUY_TO_OPEN", qty, q["ask"],
+                   f"the bot bought a {side}")
 
-    def _sell(self, eng, now, lt, qty, why) -> bool:
-        if not self._order(eng, now, "SELL", qty, why):
+    # ── orders ───────────────────────────────────────────────────────────
+    def _send(self, eng, now, lt, instr, qty, px, why, trim=False) -> bool:
+        px = round(float(px), 2)
+        try:
+            body = option_order(instr, qty, lt["symbol"], px)
+        except ValueError as e:
+            self._say(eng, now, f"{instr} not sent: {e}")
             return False
-        px = self.price() or lt["fill"] or 0
-        lt["shares"] -= qty
-        lt["sold"].append({"qty": qty, "spy": px, "why": why})
-        if lt["shares"] <= 0:
-            lt["pnl"] = round(sum((x["spy"] - (lt["fill"] or x["spy"])) * x["qty"]
-                                  for x in lt["sold"]), 2)
-            self.st["open"] = None
-            self._say(eng, now, 15, f"flat. Approx P&L ${lt['pnl']:+.2f} "
-                      f"(from quotes; Schwab's fills are the truth).")
+        lt["order"] = {"instr": instr, "qty": qty, "px": px, "why": why,
+                       "id": None, "sent": self.clock(), "state": "SENDING",
+                       "trim": trim}
+        self._save()                         # intent on disk before the call
+        status, note, oid = self.broker.place(body)
+        if status == "UNKNOWN":
+            self._halt(eng, now, f"{instr} {qty} {lt['symbol']} outcome UNKNOWN "
+                       f"({note}). Check account ...{ACCT} by hand.")
+            return False
+        if status != "OK":
+            lt["order"] = None
+            self._save()
+            self._say(eng, now, f"{instr} {qty} {lt['symbol']} NOT placed: {note}.")
+            if instr == "BUY_TO_OPEN":
+                self._close_out(lt)
+            return False
+        lt["order"].update(id=oid, state="WORKING")
         self._save()
+        self._say(eng, now, f"{instr.replace('_', ' ')} {qty} {lt['symbol']} limit "
+                  f"${px:.2f} in ...{ACCT}: {why}. {note}.")
         return True
 
-    def _manage(self, now, eng, spx):
+    def _poll(self, eng, now, lt) -> bool:
+        """Settle the working order. True when no order is working."""
+        o = lt.get("order")
+        if not o:
+            return True
+        if o["state"] == "SENDING":          # restarted mid-send: unknowable
+            self._halt(eng, now, f"restarted while sending {o['instr']} "
+                       f"{lt['symbol']}. Check account ...{ACCT} by hand.")
+            return False
+        status, qty, px = self.broker.status(o["id"])
+        if status in DONE or status in DEAD:
+            self._book(eng, now, lt, o, qty, px, status)
+            return True
+        if self.clock() - o["sent"] >= ORDER_WAIT_S:
+            if not self.broker.cancel(o["id"]):
+                # A cancel can fail because it just filled. Look once more.
+                status, qty, px = self.broker.status(o["id"])
+                if status in DONE or status in DEAD:
+                    self._book(eng, now, lt, o, qty, px, status)
+                    return True
+                self._halt(eng, now, f"could not cancel {o['instr']} order "
+                           f"{o['id']}. Check account ...{ACCT} by hand.")
+                return False
+            status, qty, px = self.broker.status(o["id"])
+            self._book(eng, now, lt, o, qty, px, status or "CANCELED",
+                       note=f"not filled in {ORDER_WAIT_S}s, cancelled")
+            return True
+        return False
+
+    def _book(self, eng, now, lt, o, qty, px, status, note=""):
+        qty = int(round(qty or 0))
+        px = px if px is not None else o["px"]
+        lt["order"] = None
+        if o["instr"] == "BUY_TO_OPEN":
+            if qty:
+                lt["held"] += qty
+                lt["cost"] += qty * px
+                lt["fill"] = round(lt["cost"] / lt["held"], 2)
+                self._say(eng, now, f"BOUGHT {qty} {lt['symbol']} at ${px:.2f}"
+                          + (f" ({note})" if note else "") + ".")
+            if qty < o["qty"]:
+                self._say(eng, now, f"buy {status.lower()}: {o['qty'] - qty} "
+                          f"contract(s) not bought" + (f" ({note})" if note else "")
+                          + (". No live trade." if not lt["held"] else "."))
+            if not lt["held"]:
+                self._close_out(lt)
+        else:
+            if qty:
+                lt["held"] -= qty
+                if o.get("trim"):
+                    lt["trimmed"] = True     # an unfilled trim is simply re-sent
+                lt["sold"].append({"qty": qty, "px": px, "why": o["why"]})
+                self._say(eng, now, f"SOLD {qty} {lt['symbol']} at ${px:.2f} "
+                          f"({(px - (lt['fill'] or px)) * 100 * qty:+.0f}): {o['why']}.")
+            if qty < o["qty"]:
+                lt["sell_tries"] += 1
+            if lt["held"] <= 0:
+                self._close_out(lt)
+                self._say(eng, now, f"flat. Live P&L ${lt['pnl']:+.2f}.")
+        self._save()
+
+    def _close_out(self, lt):
+        if lt["held"] <= 0:
+            lt["pnl"] = round(sum((x["px"] - (lt["fill"] or x["px"])) * 100 * x["qty"]
+                                  for x in lt["sold"]), 2)
+            self.st["open"] = None
+            if not lt["sold"] and not lt["fill"]:
+                self.st["trades"].remove(lt)    # nothing bought: not a trade
+        self._save()
+
+    # ── following the paper trade ────────────────────────────────────────
+    def _manage(self, now, eng):
         lt = self.st["trades"][self.st["open"]]
-        if self.st.get("halted"):
-            return
         tr = eng.s["trades"][lt["engine_idx"]]
-        if tr.get("exit") is not None:
-            self._sell(eng, now, lt, lt["shares"], f"the bot exited ({tr.get('why')})")
+        exit_now = tr.get("exit") is not None
+        o = lt.get("order")
+        if o and o["instr"] == "BUY_TO_OPEN" and exit_now:
+            o["sent"] = 0                      # the paper trade is over: stop buying
+        if not self._poll(eng, now, lt):
             return
-        if tr.get("trimmed") or (spx is not None and spx >= eng.lv("mid", "CALL")):
-            self._sell(eng, now, lt, lt["shares"], "SPX reached 61.8%")
+        if self.st["open"] is None or lt["held"] <= 0:
             return
-        if (not lt["gg_skip"] and not lt["gg_sold"] and lt["shares"] >= 2
-                and spx is not None and spx >= lt["gg"]):
-            px = self.price()
-            if px is not None and lt["fill"] is not None and px > lt["fill"]:
-                if self._sell(eng, now, lt, 1, f"SPX at GG (38.2%) {lt['gg']:.2f}, "
-                              f"SPY ${px:.2f} above buy ${lt['fill']:.2f}"):
-                    lt["gg_sold"] = True
-                    self._save()
+        if lt["sell_tries"] >= MAX_SELL_TRIES:
+            self._halt(eng, now, f"sell of {lt['symbol']} not filled after "
+                       f"{lt['sell_tries']} tries. Still holding {lt['held']}: "
+                       f"sell by hand in ...{ACCT}.")
+            return
+        trim = tr.get("trimmed") or tr.get("trim_n")
+        if exit_now:
+            qty, why = lt["held"], f"the bot exited ({tr.get('why') or 'exit'})"
+        elif trim and not lt["trimmed"] and lt["held"] >= 2:
+            qty, why = 1, "the bot trimmed (61.8%): 1 out, 1 runs"
+        else:
+            if trim:
+                lt["trimmed"] = True
+            return
+        q = self.quote(lt["side"], now.date(), lt["strike"])
+        bid = (q or {}).get("bid")
+        if not bid:
+            self._say(eng, now, f"no bid for {lt['symbol']}: will retry next tick.")
+            lt["sell_tries"] += 1
+            self._save()
+            return
+        self._send(eng, now, lt, "SELL_TO_CLOSE", qty, bid, why,
+                   trim=not exit_now)
