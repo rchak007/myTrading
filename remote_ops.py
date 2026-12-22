@@ -355,6 +355,11 @@ PY_VERBS = {
     "saty_status":  (False, False),
     "saty_restart": (False, False),
     "saty_paper":   (False, False),
+    # REAL SPY share orders on the 3-min bot (saty_live.py). Arm / disarm
+    # only; the bot places the orders.
+    "saty_live_on":     (False, False),
+    "saty_live_off":    (False, False),
+    "saty_live_status": (False, False),
     "verbs_doc":    (False, False),
     "orders_doc":   (False, False),
     # CC-CSP income ledger tab (ORDERS book). Not sensitive: the argument is
@@ -1131,6 +1136,42 @@ def _saty_status_one(bar: int) -> list[str]:
     return out
 
 
+def _saty_live(verb: str) -> tuple[int, str]:
+    """Arm / disarm / show REAL SPY share orders on the 3-min bot."""
+    import saty_live as sl_
+    d = _saty_dir(3)
+    d.mkdir(parents=True, exist_ok=True)
+    p = sl_.arm_path(d)
+    what = (f"{sl_.SHARES} {sl_.SYMBOL} shares in account ...{sl_.ACCT}, CALL setups "
+            f"only: sell 1 at GG (38.2%) if in profit, the rest at 61.8%, all on "
+            f"any bot exit. Max {sl_.MAX_LIVE_TRADES} trades / "
+            f"{sl_.MAX_LIVE_LOSSES} losses a day.")
+    if verb == "saty_live_on":
+        p.write_text(json.dumps({"on": True, "since": now_str()}) + "\n")
+        return 0, ("🔴 LIVE ON for the 3-min SATY bot: REAL orders.\n" + what +
+                   ("\nThe 3-min bot is running and picks this up on its next trade."
+                    if _saty_running(3) else
+                    "\nThe 3-min bot is not running now; it starts itself at 06:00 PT "
+                    "on weekdays (saty_on 3 if it was switched off)."))
+    if verb == "saty_live_off":
+        p.write_text(json.dumps({"on": False, "since": now_str()}) + "\n")
+        return 0, ("LIVE OFF: no new live entries. Shares already bought are still "
+                   "sold by the bot's exits while it runs.")
+    cfg = sl_.armed(d)
+    out = [("🔴 LIVE ON" if cfg else "LIVE OFF") + " (3-min bot). " + what]
+    for f in sorted(d.glob("live-*.json"))[-3:]:
+        try:
+            st = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        out.append(f"{f.stem[5:]}: {len(st.get('trades', []))} live trade(s)"
+                   + (f", HALTED: {st['halted']}" if st.get("halted") else ""))
+        for t in st.get("trades", []):
+            out.append(f"   bought ~${t.get('fill') or 0:.2f}, holding {t.get('shares')}, "
+                       f"P&L {t.get('pnl') if t.get('pnl') is not None else 'open'}")
+    return 0, "\n".join(out)
+
+
 def _run_saty(verb: str, arg: str) -> tuple[int, str]:
     SATY_DIR.mkdir(parents=True, exist_ok=True)
     if verb == "saty_mail_to":
@@ -1148,6 +1189,8 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
             pass
         return 0, (f"SATY emails (both bots) will go to {len(emails)} address(es):\n  "
                    + "\n  ".join(emails))
+    if verb.startswith("saty_live_"):
+        return _saty_live(verb)
     bars, rest = _saty_args(arg)
     which = " and ".join(_saty_name(b) for b in bars)
     if verb == "saty_on":
@@ -1791,6 +1834,9 @@ VERB_DOCS = [
     ("options", "—", "options", "Rebuild the OPTIONS tab now rather than waiting for the next signals run. Reads your short calls and puts from Schwab, merges the rows you typed by hand (SoFi and anything else no API reaches), pulls one option chain per underlying and writes greeks, P/L, verdicts and roll candidates. Columns A-G of that tab are yours; H onward is regenerated."),
     ("reconcile", "—", "reconcile", "Ask Schwab what became of every SUBMITTED order and record it — FILLED / CANCELLED / REJECTED / EXPIRED, with the filled quantity and average price. Places and cancels nothing. The engine runs this itself each cycle; use it to get the answer now. A chained row arms once its parent reads FILLED."),
     ("run_signals", "—", "run_signals", "Rebuild Positions, Cash, Dashboard and the reserve tables now instead of waiting for the next cron. Returns as soon as it LAUNCHES; watch with tail_log stocks."),
+    ("saty_live_on", "—", "saty_live_on", "🔴 REAL ORDERS. Arms the 3-min SATY bot to buy 2 SPY shares in account ...431 on each CALL entry: sells 1 at GG (38.2%) if in profit, the rest at 61.8%, everything on any bot exit (stop, time stop, 3:55 flat). PUT setups: no order. Max 2 live trades / 2 losses a day. Stays on until saty_live_off."),
+    ("saty_live_off", "—", "saty_live_off", "Stop live SPY entries on the 3-min bot. Shares already held are still sold by the bot's exits while it runs."),
+    ("saty_live_status", "—", "saty_live_status", "Is live SPY trading armed, and the last 3 days' live trades (shares held, approx P&L, any HALT)."),
     ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",

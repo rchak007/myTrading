@@ -467,7 +467,7 @@ def _verdict(step: dict) -> tuple[str, str, str]:
         return "SOLD", (GREEN if sold.group(1) == "+" else RED), t
     table = [
         ("SETUP OK", "SETUP OK", BLUE), ("PULLBACK", "ENTRY", GREEN),
-        ("PAPER BUY", "BOUGHT", GREEN), ("RUNNER EXIT", "EXIT", GREEN),
+        ("🔴 LIVE SPY", "LIVE", RED), ("PAPER BUY", "BOUGHT", GREEN), ("RUNNER EXIT", "EXIT", GREEN),
         ("61.8% HIT", "LOCKED", GREEN), ("TRIM", "TRIM", GREEN),
         ("SKIPPED", "SKIPPED", RED), ("CANCELLED", "CANCELLED", AMBER),
         ("TIME STOP", "EXIT", RED), ("STOPPED", "STOPPED", RED),
@@ -884,6 +884,18 @@ def run(preview: bool = False) -> int:
     def quote(side, strike):
         return mkt.option(side, strike, day)
 
+    # REAL SPY share orders (saty_live.py), 3-min bot only, OFF unless armed
+    # with saty_live_on. Built every run; does nothing while unarmed.
+    live = None
+    if BAR_MIN == 3 and not WARP_MIN and not preview:
+        try:
+            import saty_live
+            live = saty_live.Live(
+                STATE_DIR, saty_live.SchwabPlacer(mkt.wrapper, mkt.raw, log=log),
+                price=lambda: mkt.last("SPY"), log=log)
+        except Exception as e:                           # noqa: BLE001
+            log(f"LIVE: not available ({type(e).__name__}: {e})")
+
     while not eng.s["closed"]:
         now = now_et()
         if now.time() < OPEN:
@@ -981,6 +993,8 @@ def run(preview: bool = False) -> int:
             eng.manual_entry(now, req, spx, quote, why)
         eng.on_tick(now, spx, quote if eng.s["phase"] in ("IN_TRADE", "ARMED")
                     or now.time() >= dtime(15, 55) else None)
+        if live is not None:
+            live.sync(now, eng, spx)
         save(day, eng, meta)
         flush_mail(eng, meta, preview)
         save(day, eng, meta)
@@ -988,6 +1002,8 @@ def run(preview: bool = False) -> int:
             break
         time.sleep(TICK_S)
 
+    if live is not None:            # belt: never leave shares after the loop
+        live.sync(now_et(), eng, mkt.last("$SPX"))
     if eng.s["trades"]:
         append_trades(eng)
     flush_mail(eng, meta, preview)
