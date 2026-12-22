@@ -423,6 +423,7 @@ STEP_RULES = {
 TITLE_RULES = {
     "Holding": "Posted when the open trade flips between profit and loss",
     "Stop raised": "SPX reached 78.6%: the runner stop tightens",
+    "LIVE SPY": "REAL order (saty_live.py): 2 SPY on CALL entries, 1 out at GG if in profit, rest at 61.8% or any exit",
     "TTM Squeeze": "Squeeze on our side at the trigger → 4 contracts instead of 2",
     "Restarted": "-",
     "Context": "Log only, never blocks: overnight / pre-market high-low, prior day high-low, VIX",
