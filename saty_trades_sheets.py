@@ -55,6 +55,14 @@ def should_run(now=None) -> bool:
     return True
 
 
+def tickers_on_tab(book, osh) -> list[str]:
+    """Tickers in SATY-Trades column A below the header row (row 52)."""
+    import re
+    col = book.worksheet(osh.SATY_TAB).col_values(1)[osh.SATY_ROW0:]
+    return sorted({c.strip().upper() for c in col
+                   if re.fullmatch(r"[A-Za-z][A-Za-z0-9.\-/]{0,9}", c.strip() or "")})
+
+
 def run(log=print, force: bool = False) -> bool:
     if not force and not should_run():
         return False
@@ -65,23 +73,31 @@ def run(log=print, force: bool = False) -> bool:
         import pandas as pd
         import orders_sheet as osh
         import saty_swing
-        snap = json.loads(osh.SATY_INPUTS.read_text())
-        tickers = snap.get("tickers") or []
+        book = osh._open_book()
+        try:
+            snap = json.loads(osh.SATY_INPUTS.read_text())
+        except (OSError, ValueError):
+            snap = {}
+        tickers, held = snap.get("tickers") or [], snap.get("held") or {}
         if not tickers:
-            log("SATY-Trades (overnight): no ticker list saved by the stocks job yet")
+            # Nothing saved yet (first night): take the tickers the tab already
+            # shows in column A. Held quantities are unknown until the stocks
+            # job saves them, so the "You hold N" hints are left out.
+            tickers = tickers_on_tab(book, osh)
+            log(f"SATY-Trades (overnight): no saved ticker list yet — using the "
+                f"{len(tickers)} on the tab (no holdings hints)")
+        if not tickers:
+            log("SATY-Trades (overnight): no tickers to read")
             return False
-        held = snap.get("held") or {}
         tab = saty_swing.compute_table(tickers, log=log)
         positions = pd.DataFrame({"Acct": ["saved"] * len(held),
                                   "Ticker": list(held), "Qty": list(held.values())},
                                  columns=["Acct", "Ticker", "Qty"])
         upd = datetime.now(PT).strftime("%a %b %d %I:%M %p PT") + " · overnight hourly run"
-        n = osh.write_saty_trades(osh._open_book(), tickers, tab, positions,
+        n = osh.write_saty_trades(book, tickers, tab, positions,
                                   log=log, updated=upd)
         log(f"SATY-Trades (overnight): {n} ticker(s) in {time.time() - t0:.0f}s")
         return True
-    except FileNotFoundError:
-        log("SATY-Trades (overnight): no ticker list saved by the stocks job yet")
     except Exception as e:                               # noqa: BLE001
         log(f"⚠️  SATY-Trades (overnight) failed ({type(e).__name__}: {e})")
     return False
