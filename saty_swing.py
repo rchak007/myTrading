@@ -662,61 +662,107 @@ def _extended_price(entry: dict, now, max_age_min: int = 30):
     return float(px) if 0 <= age <= max_age_min * 60 else None
 
 
-def night_fill(ext: dict, quotes: dict, now, log=print, d: Path | None = None) -> dict:
-    """Add the hours Schwab's history does not have yet, from the live quote.
+NIGHT_WINDOW = (20 * 60, 9 * 60 + 30)   # ET: Schwab's history lacks the live night;
+                                        # post-market (16-20) comes through live
 
-    A run at hh:00-hh:29 takes the quote as the close of the hour that just
-    ended (kept once set); a run at hh:30-hh:59 records it for the CURRENT
-    hour, provisional: a later run in that hour or at the next hh:00-:29
-    replaces it, and it only counts once the hour is over. Kept per ticker
-    on disk, so each run adds to the night; a real history bar always wins.
-    (2026-12-22: a 22:48 PT run recorded nothing under the old :00-:29-only
-    rule.)"""
+
+def in_night_window(now) -> bool:
+    """20:00-09:30 ET inside the 23/5 week (Sunday 20:00 to Friday 09:30)."""
+    m, wd = now.hour * 60 + now.minute, now.weekday()
+    if m >= NIGHT_WINDOW[0]:
+        return wd in (6, 0, 1, 2, 3)          # Sun-Thu evenings
+    if m < NIGHT_WINDOW[1]:
+        return wd in (0, 1, 2, 3, 4)          # Mon-Fri early mornings
+    return False
+
+
+def _night_load(f: Path) -> dict:
+    """{hour start iso: {"h", "l", "c"}}. Reads the 2026-12-22 format too
+    (iso: close, plus a "_prov" list)."""
+    import json
+    try:
+        raw = json.loads(f.read_text()) if f.exists() else {}
+    except Exception:                                    # noqa: BLE001
+        raw = {}
+    out = {}
+    for k, v in raw.items():
+        if k.startswith("_"):
+            continue
+        if isinstance(v, (int, float)):
+            v = {"h": v, "l": v, "c": v}
+        if isinstance(v, dict) and {"h", "l", "c"} <= set(v):
+            out[k] = v
+    return out
+
+
+def record_samples(quotes: dict, tickers, now, d: Path | None = None) -> int:
+    """Store the live extended price per ticker in its hour's high/low/close.
+
+    Called every few minutes overnight by night_sampler.py, and once by each
+    hourly SATY run. The sample goes into the CURRENT hour; when the hour
+    before has no sample at all and it is early in the hour (< :30), the
+    price also stands in as that hour's close (first run of the night)."""
     import json
     from datetime import datetime, timedelta
     d = d or CACHE_DIR / "night"
     d.mkdir(parents=True, exist_ok=True)
-    early = now.minute < 30
-    slot = _floor_hour(now) - timedelta(hours=1) if early else _floor_hour(now)
+    cur = _floor_hour(now)
+    prev = cur - timedelta(hours=1)
+    cutoff = now - timedelta(days=NIGHT_KEEP_DAYS)
+    n = 0
+    for t in tickers:
+        px = _extended_price(quotes.get(schwab_symbol(t) or t) or quotes.get(t), now)
+        if not px:
+            continue
+        f = d / f"{t.replace('/', '_')}.json"
+        hours = _night_load(f)
+        if not in_regular_hours(cur):
+            h = hours.get(cur.isoformat())
+            hours[cur.isoformat()] = ({"h": px, "l": px, "c": px} if h is None else
+                                      {"h": max(h["h"], px), "l": min(h["l"], px), "c": px})
+        if now.minute < 30 and prev.isoformat() not in hours and not in_regular_hours(prev):
+            hours[prev.isoformat()] = {"h": px, "l": px, "c": px}
+        hours = {k: v for k, v in hours.items() if datetime.fromisoformat(k) >= cutoff}
+        try:
+            f.write_text(json.dumps(hours))
+            n += 1
+        except Exception:                                # noqa: BLE001
+            pass
+    return n
+
+
+def merge_night(ext: dict, now, log=print, d: Path | None = None) -> dict:
+    """Add the COMPLETED hours Schwab's history lacks, from the stored
+    samples. A real history bar for the same hour always wins."""
+    from datetime import datetime, timedelta
+    d = d or CACHE_DIR / "night"
     added = 0
     for t, bars in ext.items():
-        f = d / f"{t.replace('/', '_')}.json"
-        try:
-            seen = json.loads(f.read_text()) if f.exists() else {}
-        except Exception:                               # noqa: BLE001
-            seen = {}
-        px = _extended_price(quotes.get(schwab_symbol(t) or t) or quotes.get(t), now)
-        k = slot.isoformat()
-        if px and not in_regular_hours(slot):
-            prov = seen.get("_prov") or []
-            if k not in seen or k in prov:         # set, or replace a provisional one
-                seen[k] = px
-                prov = [x for x in prov if x != k] + ([] if early else [k])
-            seen["_prov"] = prov
-        cutoff = now - timedelta(days=NIGHT_KEEP_DAYS)
-        prov = seen.pop("_prov", [])
-        seen = {k: v for k, v in seen.items() if datetime.fromisoformat(k) >= cutoff}
-        seen["_prov"] = [x for x in prov if x in seen]
-        try:
-            f.write_text(json.dumps(seen))
-        except Exception:                               # noqa: BLE001
-            pass
+        hours = _night_load(d / f"{t.replace('/', '_')}.json")
         have = {b["t"] for b in bars}
         last = bars[-1]["t"] if bars else None
         extra = []
-        for k, v in seen.items():
-            if k == "_prov":
-                continue
+        for k, v in hours.items():
             s = datetime.fromisoformat(k)
             if s not in have and (last is None or s > last) and s + timedelta(hours=1) <= now:
-                extra.append({"t": s, "high": v, "low": v, "close": v, "q": True})
+                extra.append({"t": s, "high": v["h"], "low": v["l"], "close": v["c"], "q": True})
         if extra:
             ext[t] = sorted(bars + extra, key=lambda b: b["t"])
             added += len(extra)
     if added:
-        log(f"  SATY: {added} overnight 1-hour close(s) from the live quote "
-            "(Schwab's history has not got them yet)")
+        log(f"  SATY: {added} overnight 1-hour bar(s) from live quotes "
+            "(Schwab's history does not have the live night)")
     return ext
+
+
+def night_fill(ext: dict, quotes: dict, now, log=print, d: Path | None = None) -> dict:
+    """record_samples + merge_night: what each hourly SATY run does.
+    2026-12-23: Schwab's price history (1- and 30-minute) has no bars for the
+    overnight session in progress, while the quote's "extended" price is live
+    (probe_overnight.py). So the night is built from quotes: night_sampler.py
+    every 5 minutes, plus one sample per hourly run."""
+    record_samples(quotes, list(ext), now, d=d)
+    return merge_night(ext, now, log=log, d=d)
 
 
 def fetch_hourly_many(tickers, log=print, client=None, now=None) -> dict[str, list]:

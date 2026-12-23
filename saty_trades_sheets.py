@@ -86,6 +86,11 @@ def run(log=print, force: bool = False) -> bool:
             tickers = tickers_on_tab(book, osh)
             log(f"SATY-Trades (overnight): no saved ticker list yet — using the "
                 f"{len(tickers)} on the tab (no holdings hints)")
+            if tickers:                    # for night_sampler.py; the stocks job overwrites it
+                osh.SATY_INPUTS.parent.mkdir(parents=True, exist_ok=True)
+                osh.SATY_INPUTS.write_text(json.dumps(
+                    {"saved": datetime.now().isoformat(), "tickers": tickers,
+                     "held": {}, "from": "SATY-Trades column A"}))
         if not tickers:
             log("SATY-Trades (overnight): no tickers to read")
             return False

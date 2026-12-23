@@ -112,12 +112,42 @@ def test_late_run_records_a_provisional_close_that_the_next_run_replaces():
         q = lambda px, t: {"AAA": {"extended": {"lastPrice": px, "tradeTime": ms(t)}}}
         ext = ss.night_fill({"AAA": list(hist)}, q(40.0, late), late, log=lambda *_: None, d=d)
         assert [b["t"].hour for b in ext["AAA"]] == [19]          # 01:00 hour not over yet
-        nxt = datetime(2026, 12, 23, 2, 1, tzinfo=ET)
+        nxt = datetime(2026, 12, 23, 2, 1, tzinfo=ET)           # 02:01 opens the 02:00 bar
         ext = ss.night_fill({"AAA": list(hist)}, q(41.0, nxt), nxt, log=lambda *_: None, d=d)
-        assert [(b["t"].hour, b["close"]) for b in ext["AAA"]] == [(19, 50.0), (1, 41.0)]
-        again = datetime(2026, 12, 23, 2, 20, tzinfo=ET)          # a final close is kept
-        ext = ss.night_fill({"AAA": list(hist)}, q(99.0, again), again, log=lambda *_: None, d=d)
-        assert ext["AAA"][-1]["close"] == 41.0
+        assert [(b["t"].hour, b["close"]) for b in ext["AAA"]] == [(19, 50.0), (1, 40.0)]
+
+
+def test_five_minute_samples_make_a_real_hour_bar():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        t0 = datetime(2026, 12, 23, 1, 0, tzinfo=ET)
+        for i, px in enumerate([10.0, 12.0, 9.0, 11.0]):
+            t = t0 + timedelta(minutes=5 * i + 2)
+            ss.record_samples({"AAA": {"extended": {"lastPrice": px, "tradeTime": ms(t)}}},
+                              ["AAA"], t, d=d)
+        ext = ss.merge_night({"AAA": []}, t0 + timedelta(hours=1, minutes=1),
+                             log=lambda *_: None, d=d)
+        b = ext["AAA"][-1]
+        assert (b["t"].hour, b["high"], b["low"], b["close"]) == (1, 12.0, 9.0, 11.0), b
+
+
+def test_old_night_file_format_still_loads():
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "AAA.json"
+        f.write_text('{"2026-12-23T01:00:00-05:00": 40.0, "_prov": ["2026-12-23T01:00:00-05:00"]}')
+        assert ss._night_load(f) == {"2026-12-23T01:00:00-05:00": {"h": 40.0, "l": 40.0, "c": 40.0}}
+
+
+def test_night_window():
+    def et(d, h, m=0):
+        return datetime(2026, 12, d, h, m, tzinfo=ET)
+    assert ss.in_night_window(et(22, 21))       # Tue night
+    assert ss.in_night_window(et(23, 6))        # Wed early
+    assert not ss.in_night_window(et(23, 9, 30))
+    assert not ss.in_night_window(et(23, 17))   # post-market: history is live
+    assert not ss.in_night_window(et(25, 21))   # Friday night
+    assert not ss.in_night_window(et(26, 3))    # Saturday
+    assert ss.in_night_window(et(27, 20))       # Sunday 20:00
 
 
 def test_stale_quote_is_not_used():
