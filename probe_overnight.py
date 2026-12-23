@@ -98,8 +98,31 @@ def quote(raw, sym: str) -> str:
     return " | ".join(out) or f"sections: {', '.join(q)[:80]}"
 
 
+def _load_env(path: Path = HERE / ".env") -> None:
+    """KEY=VALUE lines into os.environ, without overriding what is set."""
+    import os
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(path, override=False)
+        return
+    except ImportError:
+        pass
+    try:
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):]
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip("'\""))
+    except OSError:
+        pass
+
+
 def main() -> int:
     syms = [a.upper() for a in sys.argv[1:2]] or ["META", "SPY"]
+    _load_env()            # Schwab keys live in .env; a plain ssh shell has none
     import jobStocksSignals as job
     from stocks_orders import _raw_client
     raw = _raw_client(job.get_schwab_client())
