@@ -60,9 +60,20 @@ def bars(raw, sym: str, ext: bool) -> str:
     ts = [datetime.fromtimestamp(c["datetime"] / 1000, ET) for c in cs]
     n = Counter(session(t) for t in ts)
     night = [t for t in ts if session(t) == "NIGHT"]
-    last_night = f" last NIGHT bar {night[-1]:%a %H:%M}" if night else ""
+    last_night = ""
+    if night:                                  # e.g. "Mon 00:00-03:30 (8), Tue 00:00-03:30 (8)"
+        runs, cur = [], [night[0]]
+        for t in night[1:]:
+            if (t - cur[-1]).total_seconds() <= 1800:
+                cur.append(t)
+            else:
+                runs.append(cur); cur = [t]
+        runs.append(cur)
+        last_night = " | NIGHT bars: " + ", ".join(
+            f"{r[0]:%a %H:%M}-{r[-1]:%H:%M} ({len(r)})" for r in runs)
+    first = f"first {ts[0]:%a %H:%M}, " if ext else ""
     return (f"{len(cs)} bars: pre {n['pre']} reg {n['reg']} post {n['post']} "
-            f"NIGHT {n['NIGHT']} | last {ts[-1]:%a %H:%M} c {cs[-1]['close']}"
+            f"NIGHT {n['NIGHT']} | {first}last {ts[-1]:%a %H:%M} c {cs[-1]['close']}"
             f"{last_night}")
 
 
