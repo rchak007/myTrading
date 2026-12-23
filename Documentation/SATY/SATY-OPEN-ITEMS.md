@@ -24,6 +24,9 @@ its ok to take extended hrs." Swing / Position / Day and the SPX bots stay on
 regular hours. Ask Saty: does he read Multiday (and the ribbon on it) with
 extended hours on, and is his weekly anchor the 16:00 or the extended close?
 Switch back: `SATY_MULTIDAY_EXT=0` in Pi 1's `.env`.
+Related: on 2026-12-15 he said of the overnight read "SPY 24H or ES is fine.
+I use SPY." (see the ES item below), so he does read SPY with 24H on for the
+overnight; still ask whether his Multiday ribbon is on 24H too.
 
 ### ❓ OPEN — time stop (step 19)
 The bot exits a trade that is not trimmed and not in profit **60 minutes** after
@@ -308,6 +311,14 @@ bot's "overnight" high/low is really the pre-market. ES trades ~6 PM-5 PM.
   to #orientation's study plan for most questions. User is now going
   through the videos and lessons (notes → Drive LESSONS / VIDEOS); the
   pivot and VIX-key-level definitions should come from there.
+- **2026-12-23 (Pi 1, `probe_overnight.py /ES` at 02:17 ET):** `/ES` 30-min
+  history is LIVE overnight: tonight's bars Tue 20:00 → Wed 02:00 already
+  there (Sun and Mon nights complete). Stocks are not: SPY/GOOGL/NVDA price
+  history (1- and 30-min) has no bars for the night in progress, only after
+  it ends; their live "extended" quote is current. So since 2026-12-23
+  `night_sampler.py` records SPY, QQQ and the SATY-Trades tickers every
+  5 min overnight (1-hour high/low/close). For the 0DTE pre-market read:
+  SPY 24H from the samples (Saty: "I use SPY") or `/ES` bars (live, real).
 
 ### 💡 PLAN — shadow context at every trigger (raised 2026-12-15) — AFTER the ES check
 Turn the log-only context into rules that are **written, not enforced**:

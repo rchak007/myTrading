@@ -54,7 +54,10 @@ def main(force: bool = False) -> int:
     quotes = schwab_quotes.fetch_quotes(job.get_schwab_client(), syms,
                                         log=lambda *a: print(*a))
     n = ss.record_samples(quotes, tickers, now)
-    print(f"{now:%m-%d %H:%M} ET  {n}/{len(tickers)} live prices recorded")
+    skipped = [t for t in tickers
+               if not ss._extended_price(quotes.get(ss.schwab_symbol(t) or t) or {}, now)]
+    print(f"{now:%m-%d %H:%M} ET  {n}/{len(tickers)} live prices recorded"
+          + (f"; no live overnight price: {', '.join(skipped)}" if skipped else ""))
     return 0
 
 
