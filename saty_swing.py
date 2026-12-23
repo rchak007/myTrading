@@ -666,14 +666,18 @@ def night_fill(ext: dict, quotes: dict, now, log=print, d: Path | None = None) -
     """Add the hours Schwab's history does not have yet, from the live quote.
 
     A run at hh:00-hh:29 takes the quote as the close of the hour that just
-    ended (a later run in the same hour leaves it be). Kept per ticker on
-    disk, so each hourly run adds one and the night builds up; a real
-    history bar for the same hour always wins."""
+    ended (kept once set); a run at hh:30-hh:59 records it for the CURRENT
+    hour, provisional: a later run in that hour or at the next hh:00-:29
+    replaces it, and it only counts once the hour is over. Kept per ticker
+    on disk, so each run adds to the night; a real history bar always wins.
+    (2026-12-22: a 22:48 PT run recorded nothing under the old :00-:29-only
+    rule.)"""
     import json
     from datetime import datetime, timedelta
     d = d or CACHE_DIR / "night"
     d.mkdir(parents=True, exist_ok=True)
-    slot = _floor_hour(now) - timedelta(hours=1) if now.minute < 30 else None
+    early = now.minute < 30
+    slot = _floor_hour(now) - timedelta(hours=1) if early else _floor_hour(now)
     added = 0
     for t, bars in ext.items():
         f = d / f"{t.replace('/', '_')}.json"
@@ -682,11 +686,17 @@ def night_fill(ext: dict, quotes: dict, now, log=print, d: Path | None = None) -
         except Exception:                               # noqa: BLE001
             seen = {}
         px = _extended_price(quotes.get(schwab_symbol(t) or t) or quotes.get(t), now)
-        if slot is not None and px and slot.isoformat() not in seen \
-                and not in_regular_hours(slot):
-            seen[slot.isoformat()] = px
+        k = slot.isoformat()
+        if px and not in_regular_hours(slot):
+            prov = seen.get("_prov") or []
+            if k not in seen or k in prov:         # set, or replace a provisional one
+                seen[k] = px
+                prov = [x for x in prov if x != k] + ([] if early else [k])
+            seen["_prov"] = prov
         cutoff = now - timedelta(days=NIGHT_KEEP_DAYS)
+        prov = seen.pop("_prov", [])
         seen = {k: v for k, v in seen.items() if datetime.fromisoformat(k) >= cutoff}
+        seen["_prov"] = [x for x in prov if x in seen]
         try:
             f.write_text(json.dumps(seen))
         except Exception:                               # noqa: BLE001
@@ -695,6 +705,8 @@ def night_fill(ext: dict, quotes: dict, now, log=print, d: Path | None = None) -
         last = bars[-1]["t"] if bars else None
         extra = []
         for k, v in seen.items():
+            if k == "_prov":
+                continue
             s = datetime.fromisoformat(k)
             if s not in have and (last is None or s > last) and s + timedelta(hours=1) <= now:
                 extra.append({"t": s, "high": v, "low": v, "close": v, "q": True})

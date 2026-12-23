@@ -6,6 +6,7 @@ Does Schwab's API give us the 24/5 OVERNIGHT session (8 PM - 4 AM ET)?
 
     .venv/bin/python probe_overnight.py            # META and SPY
     .venv/bin/python probe_overnight.py NVDA
+    .venv/bin/python probe_overnight.py GOOGL --freq 5     # 1, 5, 10, 15 or 30-min bars
 
 Read-only: price history and a quote, no account data, places nothing.
 Ops verb: `schwab_overnight_check [SYMBOL]`.
@@ -45,10 +46,10 @@ def session(t: datetime) -> str:
     return "NIGHT"
 
 
-def bars(raw, sym: str, ext: bool) -> str:
+def bars(raw, sym: str, ext: bool, freq: int = 30) -> str:
     try:
-        r = raw.price_history(sym, periodType="day", period=3,
-                              frequencyType="minute", frequency=30,
+        r = raw.price_history(sym, periodType="day", period=3 if freq >= 30 else 1,
+                              frequencyType="minute", frequency=freq,
                               endDate=int(time.time() * 1000),
                               needExtendedHoursData=ext)
         body = r.json() if hasattr(r, "json") else r
@@ -64,7 +65,7 @@ def bars(raw, sym: str, ext: bool) -> str:
     if night:                                  # e.g. "Mon 00:00-03:30 (8), Tue 00:00-03:30 (8)"
         runs, cur = [], [night[0]]
         for t in night[1:]:
-            if (t - cur[-1]).total_seconds() <= 1800:
+            if (t - cur[-1]).total_seconds() <= max(1800, freq * 60):
                 cur.append(t)
             else:
                 runs.append(cur); cur = [t]
@@ -121,15 +122,21 @@ def _load_env(path: Path = HERE / ".env") -> None:
 
 
 def main() -> int:
-    syms = [a.upper() for a in sys.argv[1:2]] or ["META", "SPY"]
+    args = sys.argv[1:]
+    freq = 30
+    if "--freq" in args[:-1]:
+        i = args.index("--freq")
+        freq = int(args[i + 1]) if args[i + 1] in ("1", "5", "10", "15", "30") else 30
+        args = args[:i] + args[i + 2:]
+    syms = [a.upper() for a in args[:1]] or ["META", "SPY"]
     _load_env()            # Schwab keys live in .env; a plain ssh shell has none
     import jobStocksSignals as job
     from stocks_orders import _raw_client
     raw = _raw_client(job.get_schwab_client())
     print(f"now {datetime.now(ET):%a %Y-%m-%d %H:%M} ET; NIGHT = 20:00-04:00 ET")
     for s in syms:
-        print(f"\n{s} 30-min, regular only : {bars(raw, s, False)}")
-        print(f"{s} 30-min, extended hrs : {bars(raw, s, True)}")
+        print(f"\n{s} {freq}-min, regular only : {bars(raw, s, False, freq)}")
+        print(f"{s} {freq}-min, extended hrs : {bars(raw, s, True, freq)}")
         print(f"{s} quote: {quote(raw, s)}")
     print("\nNIGHT > 0 = Schwab gives overnight bars; NIGHT 0 = it stops at 20:00 ET.")
     return 0

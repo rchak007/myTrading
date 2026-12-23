@@ -104,6 +104,22 @@ def test_night_fill_adds_the_hour_history_lacks_and_history_wins():
         assert [b["close"] for b in ext["AAA"]] == [50.0, 60.0, 61.0]
 
 
+def test_late_run_records_a_provisional_close_that_the_next_run_replaces():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        hist = [{"t": datetime(2026, 12, 22, 19, 0, tzinfo=ET), "high": 1, "low": 1, "close": 50.0}]
+        late = datetime(2026, 12, 23, 1, 48, tzinfo=ET)          # 22:48 PT
+        q = lambda px, t: {"AAA": {"extended": {"lastPrice": px, "tradeTime": ms(t)}}}
+        ext = ss.night_fill({"AAA": list(hist)}, q(40.0, late), late, log=lambda *_: None, d=d)
+        assert [b["t"].hour for b in ext["AAA"]] == [19]          # 01:00 hour not over yet
+        nxt = datetime(2026, 12, 23, 2, 1, tzinfo=ET)
+        ext = ss.night_fill({"AAA": list(hist)}, q(41.0, nxt), nxt, log=lambda *_: None, d=d)
+        assert [(b["t"].hour, b["close"]) for b in ext["AAA"]] == [(19, 50.0), (1, 41.0)]
+        again = datetime(2026, 12, 23, 2, 20, tzinfo=ET)          # a final close is kept
+        ext = ss.night_fill({"AAA": list(hist)}, q(99.0, again), again, log=lambda *_: None, d=d)
+        assert ext["AAA"][-1]["close"] == 41.0
+
+
 def test_stale_quote_is_not_used():
     with tempfile.TemporaryDirectory() as tmp:
         now = datetime(2026, 12, 22, 22, 3, tzinfo=ET)
