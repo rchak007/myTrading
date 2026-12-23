@@ -19,6 +19,8 @@ bars"* — Swing now reads 4-hour bars, Position daily bars.
     mode       levels from                   chart bars (ribbon, trigger, TTM, PO)
     MULTI-DAY  last week's close, weekly ATR   1-hour (Schwab 30-min rolled up,
                                                regular hours, 9:30 10:30 ...)
+               2026-12-22, stocks: 23/5 clock-hour bars and the anchor on
+               last week's LAST EXTENDED price (MULTIDAY_EXT, see below)
     SWING      last month's close, monthly ATR 4-hour (the 1-hour bars rolled
                                                up: 9:30-13:30, 13:30-16:00;
                                                crypto: 00 04 08 ... UTC)
@@ -232,8 +234,17 @@ def to_4h(hourly: list[dict], crypto: bool = False) -> list[dict]:
     return out
 
 
+def trade_week(t) -> tuple:
+    """The trading week a 23/5 bar belongs to: Sunday evening's overnight
+    session (from 20:00 ET) opens the NEXT week, so Sunday counts forward."""
+    from datetime import timedelta
+    d = t.date() + timedelta(days=1) if t.weekday() == 6 else t.date()
+    y, w, _ = d.isocalendar()
+    return (y, w)
+
+
 def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = None,
-             now=None, crypto: bool = False) -> dict | None:
+             now=None, crypto: bool = False, ext_anchor: bool = False) -> dict | None:
     """One ticker's state in one mode. `df` = COMPLETED daily bars (levels,
     and the daily chart for Position); `chart` = the 1-hour bars for
     Multi-day, the 4-hour bars for Swing. None without enough history. Keys
@@ -248,9 +259,23 @@ def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = N
         return None
     last = chart[-1]
     asof = last["t"].date()
-    lv = sl.atr_levels(daily, mode=mode, asof=asof, weekends=crypto)
+    lv_asof = asof
+    if ext_anchor and last["t"].weekday() == 6:      # Sunday night = next week
+        from datetime import timedelta
+        lv_asof = asof + timedelta(days=1)
+    lv = sl.atr_levels(daily, mode=mode, asof=lv_asof, weekends=crypto)
     if lv is None:
         return None
+    if ext_anchor:
+        # MULTI-DAY on 23/5 bars: anchor on last week's LAST extended price
+        # (Friday ~20:00 ET), not its 16:00 close. The weekly ATR stays.
+        wk = trade_week(last["t"])
+        before = [b for b in chart if trade_week(b["t"]) < wk]
+        if before:
+            pc = before[-1]["close"]
+            lv = dict(lv, prev_close=pc,
+                      levels={k: (pc + f * lv["atr"], pc - f * lv["atr"])
+                              for k, f in sl.FIBS.items()})
     rib = sl.ribbon([b["close"] for b in chart])
     if rib is None:
         return None
@@ -262,6 +287,8 @@ def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = N
     stamp = (f"{last['t']:%Y-%m-%d %H:%M} ET" if hourly and not crypto
              else f"{last['t']:%Y-%m-%d %H:%M} UTC" if hourly
              else str(asof))
+    if ext_anchor:
+        stamp += " · 23/5 bars" + (", last close from the live quote" if last.get("q") else "")
     out = {P + "Close": _r(c), P + "PC": _r(pc), P + "ATR": _r(atr),
            P + "Trig_Up": _r(L["trigger"][0]), P + "Trig_Dn": _r(L["trigger"][1]),
            P + "618_Up": _r(L["mid"][0]), P + "618_Dn": _r(L["mid"][1]),
@@ -273,8 +300,12 @@ def evaluate(df: pd.DataFrame, mode: str = "swing", chart: list[dict] | None = N
     # "<Mode> Range ... is N% of ATR". 1-hour bars for the week, 4-hour for
     # the month (they include today), daily for the quarter.
     src = chart if hourly else daily
-    key = sl._period_key(asof, info["code"])
-    cur = [b for b in src if sl._period_key(b["t"].date(), info["code"]) == key]
+    if ext_anchor:
+        key = trade_week(last["t"])
+        cur = [b for b in src if trade_week(b["t"]) == key]
+    else:
+        key = sl._period_key(asof, info["code"])
+        cur = [b for b in src if sl._period_key(b["t"].date(), info["code"]) == key]
     used = ((max(b["high"] for b in cur) - min(b["low"] for b in cur)) / atr
             if atr and cur else 0.0)
     out[P + "Used"] = round(used * 100)
@@ -568,16 +599,134 @@ def to_hourly(candles, now) -> list[dict]:
     return out
 
 
+# ── MULTI-DAY on 23/5 bars (2026-12-22) ─────────────────────────────────
+# Chakravarti: "we are doing multi-day so actual ATR is 7 days at a time. so i
+# feel its ok to take extended hrs" and "take last week extended hrs close".
+# So MULTI-DAY reads clock-hour bars over the whole 23/5 session (pre-market,
+# regular, after-hours, overnight 20:00-04:00 ET) and anchors on LAST WEEK'S
+# LAST EXTENDED PRICE (Friday ~20:00 ET), with the weekly ATR unchanged.
+# Swing and Position stay on regular hours. Not yet confirmed by Saty.
+# Schwab's history carries finished overnight sessions but not the one in
+# progress (probe_overnight.py, 2026-12-23 00:49 ET: last NIGHT bar Tue 03:30),
+# so the hours it lacks are filled from the live "extended" quote, one close
+# per hourly run, kept on disk (high = low = close).
+MULTIDAY_EXT = os.getenv("SATY_MULTIDAY_EXT", "1") != "0"
+NIGHT_KEEP_DAYS = 8
+
+
+def _floor_hour(now):
+    return now.replace(minute=0, second=0, microsecond=0)
+
+
+def in_regular_hours(now) -> bool:
+    m = now.hour * 60 + now.minute
+    return now.weekday() < 5 and OPEN_MIN <= m < CLOSE_MIN
+
+
+def to_hourly_ext(candles, now) -> list[dict]:
+    """Schwab 30-min candles (extended hours included) -> COMPLETED clock-hour
+    bars (ET) across the whole session: 04:00, 05:00 ... 23:00, 00:00 ..."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    groups = {}
+    for c in candles or []:
+        t = datetime.fromtimestamp(c["datetime"] / 1000, et)
+        start = _floor_hour(t)
+        g = groups.get(start)
+        if g is None:
+            groups[start] = {"t": start, "high": float(c["high"]), "low": float(c["low"]),
+                             "close": float(c["close"]), "_last": t}
+        else:
+            g["high"] = max(g["high"], float(c["high"]))
+            g["low"] = min(g["low"], float(c["low"]))
+            if t >= g["_last"]:
+                g["close"], g["_last"] = float(c["close"]), t
+    out = []
+    for start in sorted(groups):
+        g = groups[start]
+        g.pop("_last")
+        if start + timedelta(hours=1) <= now:
+            out.append(g)
+    return out
+
+
+def _extended_price(entry: dict, now, max_age_min: int = 30):
+    """The live extended-session price from a raw Schwab quote, if fresh."""
+    from datetime import datetime
+    ex = (entry or {}).get("extended") or {}
+    px, tt = ex.get("lastPrice"), ex.get("tradeTime")
+    if not px or not tt:
+        return None
+    age = (now - datetime.fromtimestamp(tt / 1000, now.tzinfo)).total_seconds()
+    return float(px) if 0 <= age <= max_age_min * 60 else None
+
+
+def night_fill(ext: dict, quotes: dict, now, log=print, d: Path | None = None) -> dict:
+    """Add the hours Schwab's history does not have yet, from the live quote.
+
+    A run at hh:00-hh:29 takes the quote as the close of the hour that just
+    ended (a later run in the same hour leaves it be). Kept per ticker on
+    disk, so each hourly run adds one and the night builds up; a real
+    history bar for the same hour always wins."""
+    import json
+    from datetime import datetime, timedelta
+    d = d or CACHE_DIR / "night"
+    d.mkdir(parents=True, exist_ok=True)
+    slot = _floor_hour(now) - timedelta(hours=1) if now.minute < 30 else None
+    added = 0
+    for t, bars in ext.items():
+        f = d / f"{t.replace('/', '_')}.json"
+        try:
+            seen = json.loads(f.read_text()) if f.exists() else {}
+        except Exception:                               # noqa: BLE001
+            seen = {}
+        px = _extended_price(quotes.get(schwab_symbol(t) or t) or quotes.get(t), now)
+        if slot is not None and px and slot.isoformat() not in seen \
+                and not in_regular_hours(slot):
+            seen[slot.isoformat()] = px
+        cutoff = now - timedelta(days=NIGHT_KEEP_DAYS)
+        seen = {k: v for k, v in seen.items() if datetime.fromisoformat(k) >= cutoff}
+        try:
+            f.write_text(json.dumps(seen))
+        except Exception:                               # noqa: BLE001
+            pass
+        have = {b["t"] for b in bars}
+        last = bars[-1]["t"] if bars else None
+        extra = []
+        for k, v in seen.items():
+            s = datetime.fromisoformat(k)
+            if s not in have and (last is None or s > last) and s + timedelta(hours=1) <= now:
+                extra.append({"t": s, "high": v, "low": v, "close": v, "q": True})
+        if extra:
+            ext[t] = sorted(bars + extra, key=lambda b: b["t"])
+            added += len(extra)
+    if added:
+        log(f"  SATY: {added} overnight 1-hour close(s) from the live quote "
+            "(Schwab's history has not got them yet)")
+    return ext
+
+
 def fetch_hourly_many(tickers, log=print, client=None, now=None) -> dict[str, list]:
-    """1-hour bars per ticker from Schwab (cached until the next bar closes)."""
+    """1-hour regular-hours bars per ticker from Schwab (see fetch_hourly_both)."""
+    return fetch_hourly_both(tickers, log=log, client=client, now=now)[0]
+
+
+def fetch_hourly_both(tickers, log=print, client=None, now=None):
+    """({ticker: regular-hours 1-hour bars}, {ticker: 23/5 clock-hour bars}).
+
+    One Schwab call per ticker, cached until the next bar closes. With
+    MULTIDAY_EXT the call includes extended hours: the regular-hours bars are
+    cut from the same candles (identical to before), the 23/5 ones are new."""
     import json
     import time
     from datetime import datetime, timedelta
     now = now or _now_et()
-    boundary = _last_boundary(now)
-    d = CACHE_DIR / "hourly"
+    ext_on = MULTIDAY_EXT
+    boundary = _floor_hour(now) if ext_on else _last_boundary(now)
+    d = CACHE_DIR / ("hourly-ext" if ext_on else "hourly")
     d.mkdir(parents=True, exist_ok=True)
-    out, raw, fetched, missing = {}, None, 0, []
+    out, out_ext, raw, fetched, missing = {}, {}, None, 0, []
     for t in sorted({str(x).upper() for x in tickers if x}):
         sym = schwab_symbol(t)
         if sym is None:
@@ -608,7 +757,7 @@ def fetch_hourly_many(tickers, log=print, client=None, now=None) -> dict[str, li
                 try:
                     r = raw.price_history(sym, periodType="day", frequencyType="minute",
                                           frequency=30, endDate=end,
-                                          needExtendedHoursData=False, **kw)
+                                          needExtendedHoursData=ext_on, **kw)
                     js = r.json() if hasattr(r, "json") else r
                     candles = (js or {}).get("candles") or []
                 except Exception:                       # noqa: BLE001
@@ -626,11 +775,16 @@ def fetch_hourly_many(tickers, log=print, client=None, now=None) -> dict[str, li
             out[t] = bars
         else:
             missing.append(t)
+        if ext_on:
+            xb = to_hourly_ext(body.get("candles"), now)
+            if xb:
+                out_ext[t] = xb
     if missing:
         log(f"  SATY: no Schwab 1-hour bars for {', '.join(missing[:12])}"
             + (" …" if len(missing) > 12 else ""))
-    log(f"  SATY: 1-hour bars from Schwab for {len(out)} ticker(s) ({fetched} fetched)")
-    return out
+    log(f"  SATY: 1-hour bars from Schwab for {len(out)} ticker(s) ({fetched} fetched)"
+        + (" · MULTI-DAY on 23/5 bars" if ext_on else ""))
+    return out, out_ext
 
 
 def fetch_crypto_hourly(tickers, log=print, now=None) -> dict[str, list]:
@@ -688,21 +842,26 @@ def fetch_crypto_hourly(tickers, log=print, now=None) -> dict[str, list]:
 
 # ── one table, all three modes + their TTM Squeeze ──────────────────────
 def table_from(data: dict, log=print, hourly: dict | None = None, now=None,
-               crypto: bool = False) -> pd.DataFrame:
+               crypto: bool = False, hourly_ext: dict | None = None) -> pd.DataFrame:
+    """hourly_ext (stocks, MULTIDAY_EXT): 23/5 bars for MULTI-DAY, which then
+    also anchors on last week's last extended price. Swing keeps `hourly`."""
     import ttm_squeeze
     hourly = hourly or {}
+    hourly_ext = hourly_ext or {}
     rows = []
     for t in sorted(set(data) | set(hourly)):
         df = data.get(t)
         row = {"Ticker": t}
         h1 = hourly.get(t) or []
-        charts = {"multiday": h1, "swing": to_4h(h1, crypto) if h1 else []}
+        charts = {"multiday": hourly_ext.get(t) or h1,
+                  "swing": to_4h(h1, crypto) if h1 else []}
         for mode in MODES:
             info = MODE_INFO[mode]
             chart = None
             try:
                 if df is not None and len(df):
-                    r = evaluate(df, mode, chart=charts.get(mode), now=now, crypto=crypto)
+                    r = evaluate(df, mode, chart=charts.get(mode), now=now, crypto=crypto,
+                                 ext_anchor=(mode == "multiday" and bool(hourly_ext.get(t))))
                     row.update(r or {})
             except Exception as e:                      # noqa: BLE001
                 log(f"  SATY {mode}: {t} failed ({e})")
@@ -738,11 +897,22 @@ def compute_table(tickers, log=print, client=None) -> pd.DataFrame:
     now = _now_et()
     daily = fetch_daily_many(tickers, log=log, client=client, now=now)
     try:
-        hourly = fetch_hourly_many(tickers, log=log, client=client, now=now)
+        hourly, ext = fetch_hourly_both(tickers, log=log, client=client, now=now)
     except Exception as e:                               # noqa: BLE001
         log(f"  SATY: 1-hour bars failed ({type(e).__name__}) — no MULTI-DAY / SWING this cycle")
-        hourly = {}
-    return table_from(daily, log=log, hourly=hourly, now=now)
+        hourly, ext = {}, {}
+    if ext and not in_regular_hours(now):
+        try:
+            import schwab_quotes
+            if client is None:
+                import jobStocksSignals as job
+                client = job.get_schwab_client()
+            syms = [schwab_symbol(t) or t for t in ext]
+            ext = night_fill(ext, schwab_quotes.fetch_quotes(client, syms, log=log),
+                             now, log=log)
+        except Exception as e:                           # noqa: BLE001
+            log(f"  SATY: overnight quote fill skipped ({type(e).__name__}: {e})")
+    return table_from(daily, log=log, hourly=hourly, now=now, hourly_ext=ext)
 
 
 def attach_saty_columns(df: pd.DataFrame, tickers, log_fn=print, client=None):
@@ -802,8 +972,11 @@ def dashboard_lines(row, mode: str = "swing", crypto: bool = False) -> list[str]
     head = f"{EMOJI.get(state, '')} {side + ' ' if side else ''}{state}".strip()
     lines = [f"{head}  ·  {info['bar']} bars  ·  {g('Why')}  (as of {g('Asof')})"]
     used = _used(g("Used"))
+    anchor = info["anchor"]
+    if "23/5" in str(g("Asof") or ""):
+        anchor = "last week's last extended-hours price"
     lines.append(
-        f"Levels: anchor {g('PC')} ({info['anchor']}) · ATR {g('ATR')}"
+        f"Levels: anchor {g('PC')} ({anchor}) · ATR {g('ATR')}"
         f"  ·  trigger {g('Trig_Up')} / {g('Trig_Dn')}  ·  61.8% "
         f"{g('618_Up')} / {g('618_Dn')}  ·  ±1 ATR {g('Full_Up')} / {g('Full_Dn')}"
         + (f"  ·  ATR used {used}%" if used is not None else ""))

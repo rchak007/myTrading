@@ -15,6 +15,16 @@ runs where the Playbook is silent or says something different. Raised
 2026-12-07: *"as long as the time stop is part of what was originally given in
 the pdf"* → *"keep that as open items"*.
 
+### ❓ ASK SATY — Multiday on regular-hours or 23/5 bars? (raised 2026-12-22)
+Our framing until he answers: SATY-Trades' MULTI-DAY now reads **23/5 clock-hour
+bars** (pre-market, regular, after-hours, overnight 20:00–04:00 ET) and anchors on
+**last week's last extended-hours price** (Friday ~20:00 ET), weekly ATR unchanged.
+Chakravarti: "we are doing multi-day so actual ATR is 7 days at a time. so i feel
+its ok to take extended hrs." Swing / Position / Day and the SPX bots stay on
+regular hours. Ask Saty: does he read Multiday (and the ribbon on it) with
+extended hours on, and is his weekly anchor the 16:00 or the extended close?
+Switch back: `SATY_MULTIDAY_EXT=0` in Pi 1's `.env`.
+
 ### ❓ OPEN — time stop (step 19)
 The bot exits a trade that is not trimmed and not in profit **60 minutes** after
 entry (`TIME_STOP_MIN = 60`). This is **not in the Playbook**. It comes from the

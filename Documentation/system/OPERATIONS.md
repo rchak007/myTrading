@@ -21,6 +21,7 @@ All times Pacific. `flock` prevents two jobs writing the same files at once.
 | When | Job | Writes | Lock |
 |---|---|---|---|
 | `:00` hourly, 24/7 | `jobCryptoSignals.py`, then `crypto_sheets.py` | `crypto_signals.csv`; the **CRYPTO** and **SATY-Crypto** tabs (since 2026-12-21, weekends included, no Schwab) | `-w 600` waits |
+| `:00` hourly, Sun 21:00 – Fri 20:00 ET, outside the stocks job's Mon–Fri 01–16 PT | `saty_trades_sheets.py`, called from the same crypto job | the **SATY-Trades** tab overnight and evenings (since 2026-12-22; MULTI-DAY reads 23/5 bars). Tickers and held qty from the stocks job's last write (`saty-trades-inputs.json`). By hand: `.venv/bin/python saty_trades_sheets.py --force` | same lock |
 | *on demand* | `run_crypto_sheets` verb → `crypto_sheets.py` | CRYPTO + SATY-Crypto now | `-n` skips if busy |
 | `:15`, `:50` Mon–Fri, 01–16h | `jobStocksSignals.py` | signals, orders, cash, reserves CSVs + **both sheet tabs** | `-w 600` waits |
 | *on demand* | `run_signals` verb → `jobStocksSignals.py` | the same, launched detached from the ops sheet | `-n` skips if already running |

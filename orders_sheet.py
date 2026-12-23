@@ -2925,6 +2925,31 @@ def write_crypto_dashboard(book, positions, log=print, **kw) -> int:
     return len(tickers)
 
 
+SATY_INPUTS = Path(os.getenv("MYTRADING_STATE_DIR",
+                             Path.home() / ".local" / "state" / "myTrading")) / "saty-trades-inputs.json"
+
+
+def save_saty_inputs(tickers, positions, log=print, path: Path | None = None) -> None:
+    """What the stocks job wrote SATY-Trades for (tickers + held qty), so the
+    overnight hourly run (saty_trades_sheets.py) can write the same tab
+    without positions. Never raises."""
+    import json
+    path = path or SATY_INPUTS
+    try:
+        held = {}
+        if positions is not None and len(positions):
+            p = positions[positions["Acct"] != TOTAL]
+            q = pd.to_numeric(p["Qty"], errors="coerce").fillna(0)
+            held = {k: float(v) for k, v in
+                    q.groupby(p["Ticker"].astype(str).str.upper()).sum().items()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"saved": datetime.now().isoformat(),
+                                    "tickers": sorted(str(t).upper() for t in tickers),
+                                    "held": held}))
+    except Exception as e:                               # noqa: BLE001
+        log(f"  SATY-Trades inputs not saved ({type(e).__name__})")
+
+
 def write_saty_crypto(book, log=print) -> bool:
     """SATY-Crypto: the SATY-Trades read and layout (row 52, A:D) for every
     crypto name in app.py, CRYPTO_DASHBOARD plus the bots' CRYPTO_TICKERS.
@@ -3159,6 +3184,7 @@ def write_orders_sheet(*, client_wrapper, signals_df=None, orders_df=None,
         upd = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%a %b %d %I:%M %p PT")
         write_saty_trades(book, dash_t, signals_df, positions, log=log,
                           updated=upd)
+        save_saty_inputs(dash_t, positions, log=log)
     except Exception as e:                               # noqa: BLE001
         log(f"⚠️  SATY-Trades skipped ({type(e).__name__}: {e})")
 

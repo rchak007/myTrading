@@ -380,3 +380,11 @@ if __name__ == "__main__":
     except Exception as e:
         log(f"⚠️  crypto sheets failed: {repr(e)}")
         raise
+    # SATY-Trades in the overnight / evening hours (2026-12-22): MULTI-DAY reads
+    # 23/5 bars now, and the stocks job only runs Mon-Fri 01-16 PT. Does
+    # nothing outside those hours; never raises.
+    try:
+        import saty_trades_sheets
+        saty_trades_sheets.run(log=log)
+    except Exception as e:
+        log(f"⚠️  SATY-Trades overnight run failed: {repr(e)}")
