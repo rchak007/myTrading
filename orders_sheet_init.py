@@ -11,7 +11,7 @@ DESTRUCTIVE. --force wipes every tab it manages and rewrites the skeleton.
 Anything you had typed in Orders is gone. There is no undo here beyond Google
 Sheets' own version history (File -> Version history), which does cover it.
 
-Layout per Documentation/ordersSheetDesign-9-18-26.md:
+Layout per Documentation/system/ordersSheetDesign-9-18-26.md:
 
     Orders      rows 1-6  status header, written by Pi 1 every cycle
                 row  7    ownership banner

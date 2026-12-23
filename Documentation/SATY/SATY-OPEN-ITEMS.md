@@ -166,7 +166,7 @@ initial stop (option −50% vs a level-based stop).
 Asked 2026-12-11: *"put these TICK ADD ETC in open items later we will look
 at these & refine them"*. Saty lists them among the most important market
 indicators. The bots read none of them today (VIX only for the open map).
-What each is (see `Documentation/SATY-KNOWLEDGE.md` §7):
+What each is (see `Documentation/SATY/SATY-KNOWLEDGE.md` §7):
 - **$TICK**: NYSE upticks − downticks right now. ±1000 = program buying/selling;
   staying one side of 0 = trend day; −1000 into the close = MOC selling.
 - **$ADD**: advancers − decliners for the day (breadth).

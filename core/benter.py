@@ -10,7 +10,7 @@ PURE. Numbers in, a number out. No network, no Sheets, no files — so it is
 testable on Pi 2, same contract as core/recommend.py and core/structure.py.
 
 WHAT IT IS
-    Documentation/BENTER-METHOD.md §7. The gap between a fair-value anchor and
+    Documentation/research/BENTER-METHOD.md §7. The gap between a fair-value anchor and
     the price, DISCOUNTED for how much that anchor can be trusted. The
     discount is the method: a large gap on a contested, unproven business is
     not a large edge.

@@ -290,7 +290,7 @@ keeping.
 
 If a genuine never-stop-out list is wanted it has to be a **separate flag**,
 because fencing already means something else. Open item in
-[PROJECT_PLAN.md](PROJECT_PLAN.md) §6.
+[PROJECT_PLAN.md](../PROJECT_PLAN.md) §6.
 
 ---
 
@@ -344,7 +344,7 @@ you through it and `Rec_Stop_Hard` is what actually catches it.
 
 It does **not** move any level today. Suppressing the soft stop into earnings
 is a judgement call, and the warning puts it in front of the human rather than
-making it silently — open item in [PROJECT_PLAN.md](PROJECT_PLAN.md) §6.
+making it silently — open item in [PROJECT_PLAN.md](../PROJECT_PLAN.md) §6.
 
 ---
 

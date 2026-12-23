@@ -26,7 +26,7 @@ bars"* — Swing now reads 4-hour bars, Position daily bars.
                ATR
 
 COMBINED LINES (2026-12-20, SATY-Trades / SATY-Crypto only; study notes in
-Documentation/SATY-ATR-PIVOT-OSCILLATOR.md — OUR framing, not Saty's rules):
+Documentation/SATY/SATY-ATR-PIVOT-OSCILLATOR.md — OUR framing, not Saty's rules):
     combo_line      ATR Levels + Pivot Ribbon + Phase Oscillator, one verdict
     combo_ttm_line  the same verdict plus the TTM Squeeze (energy / size)
 
@@ -865,7 +865,7 @@ def holding_hint(row, held_qty: float, mode: str = "swing") -> str:
 # Chakravarti: "add 1 line as combined signal of ATR/Ribbon/Oscillator final
 # signal ... CALL or PUT ready & some explanation" and "another combined one
 # which adds the TTM Squeeze too". The order is the one in
-# Documentation/SATY-ATR-PIVOT-OSCILLATOR.md: levels (where) -> ribbon
+# Documentation/SATY/SATY-ATR-PIVOT-OSCILLATOR.md: levels (where) -> ribbon
 # (which way) -> Phase Oscillator (how strong / tiring). OUR framing until
 # Saty says how he combines them; information only.
 def _num(v):

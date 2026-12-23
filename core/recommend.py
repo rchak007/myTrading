@@ -73,7 +73,7 @@ FENCED IS NOT A KEEPER FLAG
     means later i might pick it up."
 
     Nothing here means "hold through a drawdown". The system has no keeper
-    concept at all — see Documentation/RECOMMENDED-LEVELS.md §4.
+    concept at all — see Documentation/system/RECOMMENDED-LEVELS.md §4.
 
 FAILS CLOSED, ALWAYS
     Every level is None rather than 0.0 when it cannot be computed, and every

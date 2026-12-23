@@ -4,8 +4,8 @@
 
 | | |
 |---|---|
-| **[HOW-IT-WORKS.md](HOW-IT-WORKS.md)** | What the system is for, the daily rhythm, the sheets, how orders and seed money work. Non-technical. |
-| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Every module, the data flow, state files, locking, and the failure modes this system has actually had. |
+| **[HOW-IT-WORKS.md](system/HOW-IT-WORKS.md)** | What the system is for, the daily rhythm, the sheets, how orders and seed money work. Non-technical. |
+| **[ARCHITECTURE.md](system/ARCHITECTURE.md)** | Every module, the data flow, state files, locking, and the failure modes this system has actually had. |
 
 ---
 
@@ -13,21 +13,21 @@
 
 | doc | covers |
 |---|---|
-| **[OPERATIONS.md](OPERATIONS.md)** | The cron schedule, every log file, lock rules, `health_check.py`, `smoke_test.py`, and a symptom→log table |
+| **[OPERATIONS.md](system/OPERATIONS.md)** | The cron schedule, every log file, lock rules, `health_check.py`, `smoke_test.py`, and a symptom→log table |
 | **[PROJECT_PLAN.md](PROJECT_PLAN.md)** | **Living document.** Open items, known defects, decisions waiting on Chakravarti. Ask "what's still open?" and this is the answer |
 
 ## Subsystems
 
 | doc | covers |
 |---|---|
-| [ordersSheetDesign-9-18-26.md](ordersSheetDesign-9-18-26.md) | The orders sheet and the execution engine. **Current and authoritative** for everything order-related |
-| [RECOMMENDED-LEVELS.md](RECOMMENDED-LEVELS.md) | The four Rec_* levels on the Dashboard: the formulas, the traps in the data, and why fencing changes the mode |
-| [orderExecutionDesign-9-7-26.md](orderExecutionDesign-9-7-26.md) | The original hardened-engine design. **Partly superseded** — its HMAC scheme was dropped; its ledger, state machine and kill switch were built as written |
-| [remoteOpsGuide-9-7-26.md](remoteOpsGuide-9-7-26.md) | Driving Pi 1 from a phone. Verb allowlist, row rules, Schwab re-auth |
-| [CASH_RESERVE_HANDOFF.md](CASH_RESERVE_HANDOFF.md) | Per-ticker cash reserves: the ledger, the policies, the gate |
-| [googleDriveSheetsAccess-9-14-26.md](googleDriveSheetsAccess-9-14-26.md) | Service accounts, Drive shares, and the traps in both |
-| [WALL-STREET-LEVEL-STOCK-ANALYSIS.md](WALL-STREET-LEVEL-STOCK-ANALYSIS.md) | The analysis framework behind the signals |
-| [integrationsGuide-3-30-26.md](integrationsGuide-3-30-26.md) | Notion, Streamlit and other outbound integrations |
+| [ordersSheetDesign-9-18-26.md](system/ordersSheetDesign-9-18-26.md) | The orders sheet and the execution engine. **Current and authoritative** for everything order-related |
+| [RECOMMENDED-LEVELS.md](system/RECOMMENDED-LEVELS.md) | The four Rec_* levels on the Dashboard: the formulas, the traps in the data, and why fencing changes the mode |
+| [orderExecutionDesign-9-7-26.md](system/orderExecutionDesign-9-7-26.md) | The original hardened-engine design. **Partly superseded** — its HMAC scheme was dropped; its ledger, state machine and kill switch were built as written |
+| [remoteOpsGuide-9-7-26.md](system/remoteOpsGuide-9-7-26.md) | Driving Pi 1 from a phone. Verb allowlist, row rules, Schwab re-auth |
+| [CASH_RESERVE_HANDOFF.md](system/CASH_RESERVE_HANDOFF.md) | Per-ticker cash reserves: the ledger, the policies, the gate |
+| [googleDriveSheetsAccess-9-14-26.md](system/googleDriveSheetsAccess-9-14-26.md) | Service accounts, Drive shares, and the traps in both |
+| [WALL-STREET-LEVEL-STOCK-ANALYSIS.md](research/WALL-STREET-LEVEL-STOCK-ANALYSIS.md) | The analysis framework behind the signals |
+| [integrationsGuide-3-30-26.md](system/integrationsGuide-3-30-26.md) | Notion, Streamlit and other outbound integrations |
 
 ---
 

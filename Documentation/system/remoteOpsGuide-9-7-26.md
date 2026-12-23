@@ -370,7 +370,7 @@ its policy/target, the same as the CLI.
 ## 4b. The cron entry
 
 ```cron
-# Remote ops channel — polls the ops sheet every 10min. See Documentation/remoteOpsGuide-9-7-26.md §4b
+# Remote ops channel — polls the ops sheet every 10min. See Documentation/system/remoteOpsGuide-9-7-26.md §4b
 */1 * * * * cd /home/rchak007/github/myTrading && set -a && . ./.env && set +a && flock -n /tmp/remote_ops.lock timeout 300 .venv/bin/python remote_ops.py >> /home/rchak007/.local/state/myTrading/remote_ops_cron.log 2>&1
 ```
 

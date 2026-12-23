@@ -167,7 +167,7 @@ remaining reserved dollars stay earmarked for buying MU back, rather than
 being treated as free cash.
 
 **Status:** Module added 2026-09-14 (`cash_reserve.py`, spec in
-`Documentation/CASH_RESERVE_HANDOFF.md`). **First run 2026-09-19** — `171/MU`
+`Documentation/system/CASH_RESERVE_HANDOFF.md`). **First run 2026-09-19** — `171/MU`
 seeded $7,606.68 under `TOTAL_CAPITAL`, target $7,968.10. Follows the house
 injection contract: no paths, no logger, no HTML renderer, no Schwab client of
 its own.
@@ -1523,7 +1523,7 @@ skipped with a log line rather than costing the email.
 (accumulate / trade / avoid) reflect what the businesses are actually doing
 rather than what they were doing months ago.
 
-**Source:** `Documentation/WALL-STREET-LEVEL-STOCK-ANALYSIS.md` — prompt library
+**Source:** `Documentation/research/WALL-STREET-LEVEL-STOCK-ANALYSIS.md` — prompt library
 (Part A), portfolio framework and tier rules (Part C), analytical principles
 (Part D), coverage log (Part E), review protocol (Part F), 29-name watchlist
 (Part G).
@@ -2073,5 +2073,5 @@ limit rather than a surprise.
 ## 11. SATY — moved to its own file
 
 All Saty open items (SPX 0DTE bots, swing read, market internals, questions
-for the mentor) now live in **`Documentation/SATY-OPEN-ITEMS.md`** (moved
-2026-12-11). Knowledge and glossary: `Documentation/SATY-KNOWLEDGE.md`.
+for the mentor) now live in **`Documentation/SATY/SATY-OPEN-ITEMS.md`** (moved
+2026-12-11). Knowledge and glossary: `Documentation/SATY/SATY-KNOWLEDGE.md`.

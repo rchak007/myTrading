@@ -8,7 +8,7 @@ Evaluate armed rows against the daily close and submit what triggers.
     .venv/bin/python order_engine.py --status        # show state, touch nothing
     .venv/bin/python order_engine.py --force-time    # ignore the 13:15 PT gate
 
-Phase 3 of Documentation/ordersSheetDesign-9-18-26.md, inheriting the security
+Phase 3 of Documentation/system/ordersSheetDesign-9-18-26.md, inheriting the security
 model of orderExecutionDesign-9-7-26.md §6.
 
 THE ONE THING TO UNDERSTAND

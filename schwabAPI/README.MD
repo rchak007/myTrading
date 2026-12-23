@@ -142,7 +142,7 @@ PY=~/github/myTrading/.venv/bin/python     # fall back to python3 if absent
 1. `~/github/myTrading/.env` has `app_key`, `app_secret`, `callback_url`
 2. `~/github/myTrading/tokens.json` exists and is **fresh** — Schwab refresh
    tokens die after 7 days. Re-auth from your phone with the `auth_url` /
-   `auth_code` verbs (see `Documentation/remoteOpsGuide-9-7-26.md`)
+   `auth_code` verbs (see `Documentation/system/remoteOpsGuide-9-7-26.md`)
 3. There must be exactly **one** `tokens.json`, in the repo root.
    `schwabAPI/` must never grow its own — the code warns loudly if it does
 

@@ -5,7 +5,7 @@ orders_sheet.py
 Writes the Pi-1-owned tabs of myTrading-ORDERS-pi1: Positions, Cash, and the
 status header block on Orders.
 
-Phase 1 of Documentation/ordersSheetDesign-9-18-26.md. It places no orders and
+Phase 1 of Documentation/system/ordersSheetDesign-9-18-26.md. It places no orders and
 touches no human-owned column. The worst it can do is write a wrong number into
 a cell.
 

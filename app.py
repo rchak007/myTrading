@@ -136,7 +136,7 @@ IO_FUND = [
 # Beth Kindig / I/O Fund — the CURRENT quarterly list.
 #
 # Synced 2026-10-19 to "Top 20 AI Stocks for Q4 2026" (published 2026-10-20).
-# The full report is kept at Documentation/BethQtr4-2026.md, which is where the
+# The full report is kept at Documentation/research/BethQtr4-2026.md, which is where the
 # per-name numbers and her stated risks live.
 #
 # WHAT COUNTS AS "ON THE LIST". Only names she actually picks: the 18 with full

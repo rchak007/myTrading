@@ -198,7 +198,7 @@ def catch_winners() -> Path:
 
     d.text((78, 232), "HOW-TO-CATCH-WINNING-STOCK.md", font=font(38, True),
            fill=AMBER, anchor="lm")
-    d.text((78, 278), "in   myTrading / Documentation", font=font(27),
+    d.text((78, 278), "in   myTrading / Documentation / research", font=font(27),
            fill=MUTED, anchor="lm")
 
     d.line([(78, 322), (w - 78, 322)], fill=LINE, width=2)
@@ -234,7 +234,7 @@ def benter() -> Path:
 
     d.text((78, 232), "BENTER-METHOD.md", font=font(38, True), fill=AMBER,
            anchor="lm")
-    d.text((78, 278), "in   myTrading / Documentation", font=font(27),
+    d.text((78, 278), "in   myTrading / Documentation / research", font=font(27),
            fill=MUTED, anchor="lm")
 
     d.line([(78, 318), (w - 78, 318)], fill=LINE, width=2)
@@ -638,7 +638,7 @@ def covered_calls() -> Path:
 def covered_calls_by_ticker() -> Path:
     """Companion to 11: the same rules, with delta and expiry set by how
     wild the ticker is. Groups from one year of daily prices, 2026-11-28
-    (Documentation/COVERED-CALLS-BY-TICKER.md has the numbers)."""
+    (Documentation/research/COVERED-CALLS-BY-TICKER.md has the numbers)."""
     w, h = 1600, 900
     img = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(img)
@@ -743,7 +743,7 @@ def cash_secured_puts() -> Path:
 
 def cash_secured_puts_by_ticker() -> Path:
     """Companion to 13, for the names he sells puts on. Groups from one year
-    of daily prices, 2026-11-30 (Documentation/CSP-BY-TICKER.md)."""
+    of daily prices, 2026-11-30 (Documentation/research/CSP-BY-TICKER.md)."""
     w, h = 1600, 900
     img = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(img)
