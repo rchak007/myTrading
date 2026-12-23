@@ -12,14 +12,14 @@ Files stay OUT of the public repo. Secrets live only on Pi 2:
   ~/.config/myTrading/pi2-drive-folders.json folder ids this app created
 
     .venv/bin/python drive_notes.py login            # once (and if it expires)
-    .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14
-    .venv/bin/python drive_notes.py upload ~/SATY-NOTES/2026-12-14 --replace
-    .venv/bin/python drive_notes.py mkdir VIDEOS          # another top folder
-    .venv/bin/python drive_notes.py upload ~/SATY-LESSONS/01-vix-pivot --root LESSONS
-    .venv/bin/python drive_notes.py upload ~/SATY-KNOWLEDGE/topic.md --root KNOWLEDGE
+    .venv/bin/python drive_notes.py upload ~/SATY/SATY-NOTES/2026-12-14
+    .venv/bin/python drive_notes.py upload ~/SATY/SATY-NOTES/2026-12-14 --replace
+    .venv/bin/python drive_notes.py mkdir YOUTUBE         # another top folder
+    .venv/bin/python drive_notes.py upload ~/SATY/LESSONS/01-vix-pivot --root LESSONS
+    .venv/bin/python drive_notes.py upload ~/SATY/KNOWLEDGE/topic.md --root KNOWLEDGE
 
 `upload` puts the folder under "SATY-NOTES/<folder name>/" (or --root NAME:
-"NAME/<folder name>/", e.g. VIDEOS or LESSONS) in My Drive
+"NAME/<folder name>/", e.g. YOUTUBE or LESSONS) in My Drive
 (the user can move SATY-NOTES into any folder; access follows it). Markdown
 files become Google Docs; everything else is uploaded as is. A file whose
 name is already there is skipped, so re-running is safe; with --replace,
