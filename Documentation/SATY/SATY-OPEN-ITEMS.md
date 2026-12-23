@@ -27,6 +27,45 @@ Switch back: `SATY_MULTIDAY_EXT=0` in Pi 1's `.env`.
 Related: on 2026-12-15 he said of the overnight read "SPY 24H or ES is fine.
 I use SPY." (see the ES item below), so he does read SPY with 24H on for the
 overnight; still ask whether his Multiday ribbon is on 24H too.
+**Half answered 2026-12-23 by Saty's YouTube "Precision Levels, Extensions and
+Modes" (Jan 2023)**: "Multiday mode is weekly levels ... good for one or two day
+swings. Pairs super well with the 10 minute to the hourly. **I use the 30 minute
+with extended hours on.**" So extended hours ON is his own setting, and our hourly
+bars are inside his range. Still to ask: is the weekly anchor the 16:00 close or
+the last extended-hours print?
+
+### 💡 LEARN / IDEA — how far must SPY move for a 0DTE option to double? (raised 2026-12-23)
+A Discord member (not Saty) explained that a near-the-money SPY 0DTE call bought for, say,
+$0.50 "can double if SPY just goes to" the strike + $0.50. Later he
+added: when SPY first got there it *didn't* double, "because it took too long and
+theta got some of the value". Asked how he knew: "you posted your entry price, so
+it was easy to guess from there". The math behind it (our framing, standard
+option pricing, not a Saty rule):
+- A 0DTE option at the money is **almost all time value**. Once it's in the money,
+  every $1 SPY is above the strike is $1 of **intrinsic value** (per share; ×100
+  per contract).
+- So a call bought for P with SPY near strike K is worth about **P (what's left
+  of the time value) + (SPY − K)**. With P = $0.50, SPY at K + 0.50 gives
+  ≈ $0.50 intrinsic + leftover time value ≈ **double, if it gets there fast**.
+- **Theta** (time decay) eats the time value all day, fastest in the last hours.
+  If the move takes an hour, the time-value part may be half gone, so the same
+  SPY price pays less. That's what happened here.
+- Quick rule of thumb: an at-the-money option moves about **$0.50 per $1 of
+  SPY** (delta ≈ 0.5), rising towards $1 per $1 as it goes deeper in the money.
+Idea for the bot (our framing, not built): on each HOLDING line, show the **SPY
+price where the live option ≈ doubles** and the SPY price at the bot's 61.8%
+target (SPX level ÷ the SPX/SPY ratio), plus the time value left. Then a manual
+early exit can be weighed against the bot's target. Also a Video 10 question
+(strike selection with ATR Levels).
+
+### 💡 IDEA — low-VIX days: 1-min 21 EMA pullback for call scalps (raised 2026-12-23) — ANALYSE FIRST
+From a Discord member, not Saty: "for a low vix low vol day the 1m21 pullback is a
+good entry for call scalps ... see how for many candles the price just rides on
+1m ema21 up." But "for big trendy days this won't work: price would either be
+crossing the 1m21 like crazy or just rip far away". To analyse: on recent low-VIX
+days, how many 1-min candles rode the 1-min 21 EMA, vs our 3-min 8 EMA pullback
+entry. That needs a way to tell a low-VIX day from a trend day before choosing
+the entry (VIX level, VIX vs its open, the expected move). Not a Saty rule.
 
 ### ❓ OPEN — time stop (step 19)
 The bot exits a trade that is not trimmed and not in profit **60 minutes** after

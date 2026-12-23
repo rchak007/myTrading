@@ -372,6 +372,7 @@ PY_VERBS = {
     "saty_live_on":     (False, False),
     "saty_live_off":    (False, False),
     "saty_live_status": (False, False),
+    "saty_live_flat":   (False, False),
     "verbs_doc":    (False, False),
     "orders_doc":   (False, False),
     # CC-CSP income ledger tab (ORDERS book). Not sensitive: the argument is
@@ -1204,9 +1205,27 @@ def _saty_live(verb: str) -> tuple[int, str]:
         p.write_text(json.dumps({"on": False, "since": now_str()}) + "\n")
         return 0, ("LIVE OFF: no new live entries. Contracts already bought are "
                    "still sold by the bot's exits while it runs.")
+    if verb == "saty_live_flat":
+        from zoneinfo import ZoneInfo
+        day = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+        try:
+            st = json.loads((d / f"live-{day}.json").read_text())
+        except (OSError, ValueError):
+            st = {}
+        if st.get("open") is None:
+            return 0, f"No open live trade today ({day}): nothing to mark as closed."
+        t = st["trades"][st["open"]]
+        sl_.flat_path(d).write_text(json.dumps({"day": day, "at": now_str()}) + "\n")
+        return 0, (f"Marked as closed by hand: {t.get('held')} {t.get('symbol')} "
+                   f"(bought ${t.get('fill') or 0:.2f}). The bot will NOT sell it. "
+                   + ("It applies this on its next tick (within a minute); "
+                      "saty_live_status shows it." if _saty_running(3) else
+                      "The 3-min bot isn't running; it applies this when it next "
+                      "starts today.")
+                   + " Only use this after you have really sold it in ...431.")
     cfg = sl_.armed(d)
     out = [("🔴 LIVE ON" if cfg else "LIVE OFF") + " (3-min bot). " + what]
-    for f in sorted(d.glob("live-*.json"))[-3:]:
+    for f in sorted(d.glob("live-2*.json"))[-3:]:
         try:
             st = json.loads(f.read_text())
         except (OSError, ValueError):
@@ -1216,9 +1235,11 @@ def _saty_live(verb: str) -> tuple[int, str]:
         for t in st.get("trades", []):
             if "symbol" not in t:            # an old shares-era record
                 continue
+            pnl = t.get("pnl")
             out.append(f"   {t.get('side')} {t.get('symbol')}: bought "
                        f"${t.get('fill') or 0:.2f}, holding {t.get('held')}, P&L "
-                       f"{t.get('pnl') if t.get('pnl') is not None else 'open'}"
+                       f"{pnl if pnl is not None else ('not known' if t.get('closed_by_hand') else 'open')}"
+                       + (f", {t['by_hand']} closed by hand" if t.get("by_hand") else "")
                        + (f", order working: {t['order']['instr']}" if t.get("order")
                           else ""))
     return 0, "\n".join(out)
@@ -1888,7 +1909,8 @@ VERB_DOCS = [
     ("run_signals", "—", "run_signals", "Rebuild Positions, Cash, Dashboard and the reserve tables now instead of waiting for the next cron. Returns as soon as it LAUNCHES; watch with tail_log stocks."),
     ("saty_live_on", "—", "saty_live_on", "🔴 REAL ORDERS. Arms the 3-min SATY bot to copy its paper trade with 2 SPY 0DTE option contracts in account ...431, CALL or PUT: buys when it buys, sells 1 when it trims at 61.8%, sells the runner when it exits (stops, +1 ATR, time stop, 3:55 flat). Limit orders: buy at the ask, sell at the bid. Max 2 live trades / 2 losses a day. Stays on until saty_live_off."),
     ("saty_live_off", "—", "saty_live_off", "Stop live SPY option entries on the 3-min bot. Contracts already held are still sold by the bot's exits while it runs."),
-    ("saty_live_status", "—", "saty_live_status", "Is live SPY option trading armed, and the last 3 days' live trades (contract, fill, held, P&L, working order, any HALT)."),
+    ("saty_live_flat", "—", "saty_live_flat", "Tell the 3-min bot you sold today's live SPY option yourself, so it won't try to sell it. It closes the live trade on its next tick (P&L shows 'not known'). Use only after you've really sold it. The bot also checks the real position before every sell, so this just makes it tidy."),
+    ("saty_live_status", "—", "saty_live_status","Is live SPY option trading armed, and the last 3 days' live trades (contract, fill, held, P&L, working order, any HALT)."),
     ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",

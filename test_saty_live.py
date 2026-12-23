@@ -292,6 +292,121 @@ def test_option_order_payload():
             pass
 
 
+# ── sold by hand (2026-12-23) ────────────────────────────────────────────
+def _bought(n=1, **kw):
+    """A live trade holding n contracts, with a broker that can report the
+    real position (b.real; None = can't read)."""
+    live, b, e, px, clock, d = setup(**kw)
+    b.real = None
+    b.held = lambda symbol: b.real
+    if n == 1:
+        e.s["half_size"] = True
+    e.enter()
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert live.st["trades"][0]["held"] == n
+    return live, b, e, px, clock, d
+
+
+def test_sold_by_hand_no_sell_sent():
+    live, b, e, *_ = _bought(1)
+    b.real = 0                                     # the user sold it
+    e.exit("STOPPED")
+    live.sync(NOW, e)                              # first sighting: re-check, no sell
+    assert [x[0] for x in b.legs()] == ["BUY_TO_OPEN"]
+    assert live.st["open"] is not None
+    live.sync(NOW, e)                              # confirmed: closed by hand
+    assert [x[0] for x in b.legs()] == ["BUY_TO_OPEN"]
+    t = live.st["trades"][0]
+    assert live.st["open"] is None and t["held"] == 0 and t["closed_by_hand"]
+    assert t["pnl"] is None and t["by_hand"] == 1
+    assert sum("closed by hand" in s for s in e.s["steps"]) == 1
+    live.sync(NOW, e)                              # quiet afterwards
+    assert len(b.placed) == 1
+
+
+def test_lagging_read_that_recovers_still_sells():
+    live, b, e, *_ = _bought(1)
+    b.real = 0                                     # stale read right after the fill
+    e.exit()
+    live.sync(NOW, e)
+    b.real = 1                                     # next read: it's there
+    live.sync(NOW, e)
+    assert b.legs()[-1][:2] == ("SELL_TO_CLOSE", 1)
+    assert "hand_seen" not in live.st["trades"][0]
+
+
+def test_one_of_two_sold_by_hand_sells_the_rest():
+    live, b, e, *_ = _bought(2)
+    b.real = 1
+    e.exit()
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.legs()[-1][:2] == ("SELL_TO_CLOSE", 1)
+    live.sync(NOW, e)
+    t = live.st["trades"][0]
+    assert t["held"] == 0 and t["by_hand"] == 1 and live.st["open"] is None
+
+
+def test_trim_after_one_sold_by_hand_keeps_the_runner():
+    live, b, e, *_ = _bought(2)
+    b.real = 1
+    e.trim()
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert [x[0] for x in b.legs()] == ["BUY_TO_OPEN"]     # no trim: 1 left = runner
+    assert live.st["trades"][0]["held"] == 1
+
+
+def test_unknown_position_sells_as_before():
+    live, b, e, *_ = _bought(1)
+    b.real = None
+    e.exit()
+    live.sync(NOW, e)
+    assert b.legs()[-1][:2] == ("SELL_TO_CLOSE", 1)
+
+
+def test_refused_sell_counts_and_halts():
+    live, b, e, *_ = _bought(1)
+    b.mode = "reject"
+    e.exit()
+    for _ in range(L.MAX_SELL_TRIES + 3):
+        live.sync(NOW, e)
+    assert live.st["halted"] and "sell by hand" in live.st["halted"]
+    assert live.st["trades"][0]["sell_tries"] == L.MAX_SELL_TRIES
+
+
+def test_flat_request_closes_the_trade():
+    live, b, e, _, _, d = _bought(1)
+    L.flat_path(d).write_text(json.dumps({"day": NOW.date().isoformat()}))
+    live.sync(NOW, e)
+    t = live.st["trades"][0]
+    assert live.st["open"] is None and t["closed_by_hand"] and t["pnl"] is None
+    assert not L.flat_path(d).exists()
+    e.exit()
+    live.sync(NOW, e)
+    assert len(b.placed) == 1                      # never tried to sell
+
+
+def test_stale_flat_request_is_ignored():
+    live, b, e, _, _, d = _bought(1)
+    L.flat_path(d).write_text(json.dumps({"day": "2026-12-01"}))
+    live.sync(NOW, e)
+    assert live.st["open"] is not None and not L.flat_path(d).exists()
+
+
+def test_held_in_matches_padded_symbols_and_account():
+    data = [{"securitiesAccount": {"accountNumber": "99999431", "positions": [
+        {"instrument": {"symbol": "SPY   261223C00732000"}, "longQuantity": 2},
+        {"instrument": {"symbol": "SPY"}, "longQuantity": 10}]}},
+        {"securitiesAccount": {"accountNumber": "11111222", "positions": [
+            {"instrument": {"symbol": "SPY   261223C00732000"}, "longQuantity": 5}]}}]
+    assert L.held_in(data, "431", "SPY 261223C00732000") == 2
+    assert L.held_in(data, "431", "SPY   261223P00732000") == 0
+    assert L.held_in(data, "555", "SPY   261223C00732000") is None
+    assert L.held_in([], "431", "X") is None
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

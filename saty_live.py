@@ -41,6 +41,15 @@ SAFETY
     restarted bot knows what it holds and what is working.
   - If the bot process dies holding contracts, they stay open. SPY 0DTE
     options expire at today's close: sell them by hand.
+  - SOLD BY HAND (2026-12-23: a live contract was sold by hand before the
+    bot's exit). Before every sell the bot reads the account's real position
+    for that contract. Fewer than it thinks → it sells only what's left, or
+    closes the trade "by hand" with one line instead of sending a sell that
+    Schwab would refuse. Two reads on separate ticks must agree first, since
+    a positions read can lag a fresh fill; a failed read changes nothing.
+    A refused sell counts toward MAX_SELL_TRIES, so it can't loop all day.
+  - saty_live_flat (ops verb): "I closed it myself". Drops live-flat.json;
+    the running bot closes today's open live trade on its next tick.
 """
 from __future__ import annotations
 
@@ -178,6 +187,38 @@ class SchwabBroker:
         except Exception:                                # noqa: BLE001
             return False
 
+    def held(self, symbol: str) -> float | None:
+        """Contracts of `symbol` really held in the account, or None = unknown."""
+        try:
+            data = self.wrapper.fetch_positions()
+        except Exception as e:                           # noqa: BLE001
+            self.log(f"LIVE: positions read failed: {type(e).__name__}: {e}")
+            return None
+        return held_in(data, self.acct, symbol)
+
+
+def held_in(data, acct: str, symbol: str) -> float | None:
+    """Net contracts of `symbol` in account ...acct from a Schwab positions
+    payload. None when that account isn't in the payload (unknown, not 0).
+    Pure. Schwab pads option symbols with spaces, so they're compared without."""
+    want = str(symbol or "").replace(" ", "").upper()
+    found, total = False, 0.0
+    for a in data or []:
+        sa = (a or {}).get("securitiesAccount") or {}
+        if str(sa.get("accountNumber") or "").strip()[-3:] != acct:
+            continue
+        found = True
+        for p in sa.get("positions") or []:
+            sym = str((p.get("instrument") or {}).get("symbol") or "")
+            if sym.replace(" ", "").upper() == want:
+                total += float(p.get("longQuantity") or 0) - float(p.get("shortQuantity") or 0)
+    return total if found else None
+
+
+def flat_path(state_dir: Path) -> Path:
+    """saty_live_flat drops a request here; the running bot applies it."""
+    return Path(state_dir) / "live-flat.json"
+
 
 class Live:
     """Copies the engine's open trade with SPY options. Never raises.
@@ -234,6 +275,7 @@ class Live:
     def sync(self, now: datetime, eng, spx: float | None = None) -> None:
         try:
             self._load(now.date().isoformat())
+            self._apply_flat(now, eng)
             if self.st.get("halted"):
                 return
             if self.st["open"] is not None:
@@ -292,6 +334,8 @@ class Live:
             return False
         if status != "OK":
             lt["order"] = None
+            if instr == "SELL_TO_CLOSE":
+                lt["sell_tries"] += 1        # a refused sell counts: never loops all day
             self._save()
             self._say(eng, now, f"{instr} {qty} {lt['symbol']} NOT placed: {note}.")
             if instr == "BUY_TO_OPEN":
@@ -373,6 +417,77 @@ class Live:
                 self.st["trades"].remove(lt)    # nothing bought: not a trade
         self._save()
 
+    # ── sold by hand ─────────────────────────────────────────────────────
+    def _closed_by_hand(self, eng, now, lt, gone, how):
+        lt["by_hand"] = lt.get("by_hand", 0) + gone
+        lt["held"] = 0
+        lt["closed_by_hand"] = True
+        lt.pop("hand_seen", None)
+        self._close_out(lt)
+        if not lt["sold"]:
+            lt["pnl"] = None                 # your price isn't known to the bot
+        self._save()
+        self._say(eng, now, f"{how}: {gone} {lt['symbol']} closed by hand, so the "
+                  f"bot will not sell it. Live trade closed"
+                  + (f" (bot's own sales ${lt['pnl']:+.2f}; yours not counted)."
+                     if lt["sold"] else "."))
+
+    def _reconcile(self, eng, now, lt) -> bool:
+        """Before a sell: compare with what the account really holds. Fewer
+        than we think → you sold some by hand. Two reads on separate ticks
+        must agree first (a positions read can lag a fresh fill). Unknown →
+        go ahead as before. False = nothing left to manage."""
+        fn = getattr(self.broker, "held", None)
+        real = None
+        if callable(fn):
+            try:
+                real = fn(lt["symbol"])
+            except Exception:                            # noqa: BLE001
+                real = None
+        if real is None:
+            return True
+        real = max(int(round(real)), 0)
+        if real >= lt["held"]:
+            lt.pop("hand_seen", None)
+            return True
+        if lt.get("hand_seen") != real:                   # first sighting: re-check
+            lt["hand_seen"] = real
+            self._save()
+            return False
+        gone = lt["held"] - real
+        if real == 0:
+            self._closed_by_hand(eng, now, lt, gone, "account check")
+            return False
+        lt["by_hand"] = lt.get("by_hand", 0) + gone
+        lt["held"] = real
+        lt.pop("hand_seen", None)
+        self._save()
+        self._say(eng, now, f"account check: {gone} {lt['symbol']} sold by hand; "
+                  f"the bot manages the {real} left.")
+        return True
+
+    def _apply_flat(self, now, eng):
+        """saty_live_flat: 'I closed it myself'. Applied once no order is working."""
+        p = flat_path(self.dir)
+        if not p.exists():
+            return
+        try:
+            req = json.loads(p.read_text())
+        except (OSError, ValueError):
+            req = {}
+        if req.get("day") != self.day:
+            p.unlink(missing_ok=True)                    # stale or broken: drop it
+            return
+        if self.st.get("open") is None:
+            p.unlink(missing_ok=True)
+            self._say(eng, now, "saty_live_flat: no open live trade, nothing to do.")
+            return
+        lt = self.st["trades"][self.st["open"]]
+        if lt.get("order"):
+            return                                       # settle it first (≤45 s)
+        p.unlink(missing_ok=True)
+        self._closed_by_hand(eng, now, lt, lt["held"], "saty_live_flat")
+
     # ── following the paper trade ────────────────────────────────────────
     def _manage(self, now, eng):
         lt = self.st["trades"][self.st["open"]]
@@ -391,6 +506,9 @@ class Live:
                        f"sell by hand in ...{ACCT}.")
             return
         trim = tr.get("trimmed") or tr.get("trim_n")
+        due = exit_now or (trim and not lt["trimmed"] and lt["held"] >= 2)
+        if due and not self._reconcile(eng, now, lt):
+            return
         if exit_now:
             qty, why = lt["held"], f"the bot exited ({tr.get('why') or 'exit'})"
         elif trim and not lt["trimmed"] and lt["held"] >= 2:
