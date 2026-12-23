@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 ET = ZoneInfo("America/New_York")
+ALWAYS = ("SPY", "QQQ")         # sampled even before a ticker list is saved
 
 
 def main(force: bool = False) -> int:
@@ -45,9 +46,8 @@ def main(force: bool = False) -> int:
         tickers = json.loads(osh.SATY_INPUTS.read_text()).get("tickers") or []
     except (OSError, ValueError):
         tickers = []
-    if not tickers:
-        print(f"{now:%m-%d %H:%M} ET  no ticker list yet (saved by the SATY-Trades runs)")
-        return 0
+    # SPY / QQQ always: the 0DTE pre-market read needs last night (2026-12-23).
+    tickers = sorted(set(tickers) | set(ALWAYS))
     import jobStocksSignals as job
     import schwab_quotes
     syms = [ss.schwab_symbol(t) or t for t in tickers]
