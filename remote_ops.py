@@ -213,6 +213,14 @@ def _saty_replay_cmd(arg: str) -> list[str]:
     return cmd + (["--date", day] if day else [])
 
 
+def _overnight_cmd(arg: str) -> list[str]:
+    """`schwab_overnight_check [SYMBOL]` -> probe_overnight.py. Only a 1-5
+    letter symbol gets through; anything else is dropped."""
+    cmd = [str(REPO / ".venv" / "bin" / "python"), str(REPO / "probe_overnight.py")]
+    t = (arg or "").strip().upper().lstrip("$")
+    return cmd + ([t] if re.fullmatch(r"[A-Z]{1,5}", t) else [])
+
+
 def _gex_cmd(arg: str) -> list[str]:
     """`gex [SYMBOL] [DAYS]` -> gex_levels.py. Only a 1-5 letter symbol and a
     1-60 day count get through; anything else is dropped, not passed on."""
@@ -275,6 +283,9 @@ VERBS = {
     # Read-only GEX (gamma exposure) estimate from Schwab's option chain.
     # Informational; no bot uses it. `gex`, `gex SPY`, `gex SPX 7`.
     "gex": (lambda a: [_gex_cmd(a)], 180, False),
+    # Read-only: does Schwab's API cover the 24/5 overnight session (20:00-04:00
+    # ET)? 30-min bars with and without extended hours + a quote time.
+    "schwab_overnight_check": (lambda a: [_overnight_cmd(a)], 120, False),
     # RUNS ON PI 2, NOT HERE. Pi 1 only acknowledges it, so the row is
     # stamped rather than REJECTED; pi2_ops.py on Pi 2 reads the sheet
     # (viewer-only), sees the stamped row, runs ~/start-claude-sessions.sh
@@ -1940,6 +1951,7 @@ VERB_DOCS = [
     ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
     ("cc_setup", "—", "cc_setup", "Lay out the CC-CSP tab in the ORDERS book: analytics in rows 1-4 (CC total, CSP total, all, average per month, last month, this month, open rows, SoFi / Schwab totals), headers in row 6, monthly totals in O:S. Safe to re-run: it rewrites only the headers and formulas, never a trade row."),
     ("cc_add", "rows: DATE, ACCT, TICKER, CC|CSP, SELL|BUY, QTY, STRIKE, EXPIRY, PRICE [, PREMIUM] [, STATUS] [, NOTES]; several rows separated by ;", "cc_add  2026-01-05, SoFi, AAPL, CSP, SELL, 1, 200, 2026-01-16, 1.25", "Append covered-call / cash-secured-put rows to CC-CSP. PREMIUM blank = price x 100 x qty (+ sell, - buy); give the broker's net when you have it. STATUS defaults to Open for SELL, Closed for BUY (others: Expired, Assigned, Rolled). A roll = BUY old + SELL new. All rows are checked first; one bad row writes nothing. A row already in the tab is skipped. Writes only CC-CSP."),
+    ("schwab_overnight_check", "blank or SYMBOL", "schwab_overnight_check  NVDA", "Read-only test: does Schwab's API give the 24/5 OVERNIGHT session (8 PM-4 AM ET)? Default META and SPY: 30-min bars of the last 3 days with and without extended hours, counted by session (pre / regular / post / NIGHT), plus the latest quote time. NIGHT > 0 means overnight bars exist. Places nothing."),
     ("gex", "blank or SYMBOL; optional DAYS (1-60)", "gex  SPY 14", "Read-only GEX (gamma exposure) estimate from Schwab's option chain, default SPX over the next 30 days: total net GEX (positive = calmer / pinned, negative = bigger swings), the gamma flip price, call wall, put wall and the biggest strikes. Naive free model: last night's open interest, assumes dealers long calls / short puts. Informational only; no bot uses it. Places nothing."),
     ("saty_check", "blank, 3 or tw", "saty_check  3", "Read-only: today's Saty ATR levels, the live ribbon (10-min; 3-min with 3; tw = 3-min candles vs the 10-min ribbon) and an at-the-money SPXW quote. Compare with TradingView. Sends no email."),
     ("saty_paper", "CALL, PUT or blank; then 10, 3 or tw", "saty_paper  PUT 3", "Force ONE manual paper trade now (1 contract, nearest $5 SPXW strike at the mid) in all three bots, or only the 10 / 3 / tw one. Blank side = follow that bot's ribbon. Managed by the same exits (-50%, 61.8%, +1 ATR, 3:55 flat); the 4 PM email shows what was invested and the P&L. Paper only - no order is sent."),
