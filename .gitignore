@@ -106,3 +106,8 @@ nohup.out
 # Local scratch — position dumps, spreadsheets, throwaway tests.
 # Never tracked: these have held full account numbers and cost basis.
 scratch/
+
+# SATY learning material: kept on Pi 2 only, never pushed (public repo)
+Documentation/SATY/YOUTUBE/
+Documentation/SATY/NOTES/
+Documentation/SATY/LESSONS/
