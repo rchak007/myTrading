@@ -13,6 +13,7 @@ Files stay OUT of the public repo. Secrets live only on Pi 2:
 
     .venv/bin/python drive_notes.py login            # once (and if it expires)
     .venv/bin/python drive_notes.py sync             # ~/SATY/* -> Drive, new/changed only
+    .venv/bin/python drive_notes.py prune            # Bin Drive slides deleted on Pi 2
     .venv/bin/python drive_notes.py rename VIDEOS YOUTUBE
     .venv/bin/python drive_notes.py upload ~/SATY/SATY-NOTES/2026-12-14
     .venv/bin/python drive_notes.py upload ~/SATY/SATY-NOTES/2026-12-14 --replace
@@ -225,6 +226,53 @@ def _drive_time(s, fid):
     return datetime.fromisoformat(r["modifiedTime"].replace("Z", "+00:00")).timestamp()
 
 
+def _slides_not_ready(d: Path) -> bool:
+    """A video's slides/ while it has no NOTES.docx yet: its duplicate frames
+    are still to be removed, so hold them back (Drive copies are only
+    replaced, never deleted, by sync)."""
+    return (d.name == "slides" and d.parent.name.startswith("Video ")
+            and not (d.parent / "NOTES.docx").exists())
+
+
+def _children(s, parent):
+    out, token = [], None
+    while True:
+        params = {"q": f"'{parent}' in parents and trashed = false",
+                  "fields": "nextPageToken,files(id,name)", "pageSize": 1000}
+        if token:
+            params["pageToken"] = token
+        r = _ok(s.get(API, params=params))
+        out += r["files"]
+        token = r.get("nextPageToken")
+        if not token:
+            return out
+
+
+def prune(local_root: Path = LOCAL_ROOT):
+    """Move to Drive's Bin the slides of YOUTUBE/<video>/slides/ (and
+    YOUTUBE/TRADES/slides/) that are no longer on Pi 2: duplicate frames
+    removed after an upload. Touches nothing else; restorable for 30 days."""
+    s = _session()
+    yt = _root(s, "YOUTUBE")
+    n = 0
+    for v in sorted(p for p in (local_root / "YOUTUBE").iterdir() if p.is_dir()):
+        local = v / "slides"
+        if not local.is_dir():
+            continue
+        vid = _find(s, v.name, yt)
+        sid = vid and _find(s, "slides", vid)
+        if not sid:
+            continue
+        keep = {p.name for p in local.iterdir()}
+        for f in _children(s, sid):
+            if f["name"] not in keep:
+                _ok(s.patch(f"{API}/{f['id']}", json={"trashed": True},
+                            params={"fields": "id"}))
+                print(f"YOUTUBE/{v.name}/slides/  to Bin: {f['name']}")
+                n += 1
+    print(f"Moved {n} old slide(s) to Drive's Bin.")
+
+
 def sync(local_root: Path = LOCAL_ROOT):
     """Copy ~/SATY/<TOP>/... to Drive <TOP>/...: new files are uploaded, and
     a file is replaced only when the Pi 2 copy is newer than Drive's."""
@@ -237,6 +285,8 @@ def sync(local_root: Path = LOCAL_ROOT):
             if p.name.startswith("."):
                 continue
             if p.is_dir():
+                if _slides_not_ready(p):
+                    continue
                 sub = _find(s, p.name, parent) or _folder(s, p.name, parent)
                 walk(p, sub, f"{label}/{p.name}")
                 continue
@@ -262,6 +312,8 @@ if __name__ == "__main__":
         login()
     elif len(sys.argv) >= 2 and sys.argv[1] == "sync":
         sync()
+    elif len(sys.argv) >= 2 and sys.argv[1] == "prune":
+        prune()
     elif len(sys.argv) >= 4 and sys.argv[1] == "rename":
         rename(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 3 and sys.argv[1] == "mkdir":
