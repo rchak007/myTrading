@@ -12,6 +12,8 @@ Files stay OUT of the public repo. Secrets live only on Pi 2:
   ~/.config/myTrading/pi2-drive-folders.json folder ids this app created
 
     .venv/bin/python drive_notes.py login            # once (and if it expires)
+    .venv/bin/python drive_notes.py sync             # ~/SATY/* -> Drive, new/changed only
+    .venv/bin/python drive_notes.py rename VIDEOS YOUTUBE
     .venv/bin/python drive_notes.py upload ~/SATY/SATY-NOTES/2026-12-14
     .venv/bin/python drive_notes.py upload ~/SATY/SATY-NOTES/2026-12-14 --replace
     .venv/bin/python drive_notes.py mkdir YOUTUBE         # another top folder
@@ -190,9 +192,66 @@ def upload(src: str, replace: bool = False, root_name: str = ROOT_NAME):
     print("Done.")
 
 
+LOCAL_ROOT = Path.home() / "SATY"     # ~/SATY/<TOP>/... mirrors Drive <TOP>/...
+
+
+def rename(old: str, new: str):
+    """Rename a top folder this app created (e.g. VIDEOS -> YOUTUBE)."""
+    s = _session()
+    ids = json.loads(FOLDERS.read_text()) if FOLDERS.exists() else {}
+    if old not in ids:
+        sys.exit(f"No folder '{old}' made by this app (have: {', '.join(ids)})")
+    if new in ids:
+        sys.exit(f"'{new}' already exists")
+    _ok(s.patch(f"{API}/{ids[old]}", json={"name": new}, params={"fields": "id"}))
+    ids[new] = ids.pop(old)
+    _write_private(FOLDERS, json.dumps(ids, indent=1))
+    print(f"Renamed '{old}' to '{new}' in Drive.")
+
+
+def _drive_time(s, fid):
+    from datetime import datetime
+    r = _ok(s.get(f"{API}/{fid}", params={"fields": "modifiedTime"}))
+    return datetime.fromisoformat(r["modifiedTime"].replace("Z", "+00:00")).timestamp()
+
+
+def sync(local_root: Path = LOCAL_ROOT):
+    """Copy ~/SATY/<TOP>/... to Drive <TOP>/...: new files are uploaded, and
+    a file is replaced only when the Pi 2 copy is newer than Drive's."""
+    s = _session()
+    tops = sorted(p for p in local_root.iterdir() if p.is_dir() and not p.name.startswith("."))
+    counts = {"new": 0, "updated": 0, "same": 0}
+
+    def walk(d: Path, parent: str, label: str):
+        for p in sorted(d.iterdir()):
+            if p.name.startswith("."):
+                continue
+            if p.is_dir():
+                sub = _find(s, p.name, parent) or _folder(s, p.name, parent)
+                walk(p, sub, f"{label}/{p.name}")
+                continue
+            name = p.stem if p.suffix.lower() == ".md" else p.name
+            old = _find(s, name, parent)
+            if old and _drive_time(s, old) >= p.stat().st_mtime:
+                counts["same"] += 1
+                continue
+            print(f"{label}/", end="")
+            _upload_file(s, p, parent, replace=True)
+            counts["updated" if old else "new"] += 1
+
+    for top in tops:
+        walk(top, _root(s, top.name), top.name)
+    print(f"Synced {', '.join(t.name for t in tops)}: {counts['new']} new, "
+          f"{counts['updated']} updated, {counts['same']} already up to date.")
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "login":
         login()
+    elif len(sys.argv) >= 2 and sys.argv[1] == "sync":
+        sync()
+    elif len(sys.argv) >= 4 and sys.argv[1] == "rename":
+        rename(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 3 and sys.argv[1] == "mkdir":
         _root(_session(), sys.argv[2])
         print(f"'{sys.argv[2]}' is ready.")
