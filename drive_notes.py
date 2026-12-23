@@ -123,8 +123,17 @@ def _root(s, name=ROOT_NAME):
     return fid
 
 
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _skip(path: Path) -> bool:
+    """A NOTES.md with a NOTES.docx beside it: upload only the .docx (it has
+    the slide images; both would become a Google Doc called NOTES)."""
+    return path.suffix.lower() == ".md" and path.with_suffix(".docx").exists()
+
+
 def _upload_file(s, path: Path, parent: str, replace: bool = False):
-    is_md = path.suffix.lower() == ".md"
+    is_md = path.suffix.lower() in (".md", ".docx")      # both become Google Docs
     name = path.stem if is_md else path.name
     old = _find(s, name, parent)
     if old and not replace:
@@ -134,8 +143,9 @@ def _upload_file(s, path: Path, parent: str, replace: bool = False):
         _ok(s.patch(f"{API}/{old}", json={"trashed": True}, params={"fields": "id"}))
         print(f"  old copy moved to trash: {name}")
     meta = {"name": name, "parents": [parent]}
-    media_type = "text/markdown" if is_md else (
-        mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+    media_type = (DOCX_MIME if path.suffix.lower() == ".docx" else
+                  "text/markdown" if is_md else
+                  mimetypes.guess_type(path.name)[0] or "application/octet-stream")
     if is_md:
         meta["mimeType"] = DOC_MIME
     boundary = "drive_notes_boundary"
@@ -144,7 +154,7 @@ def _upload_file(s, path: Path, parent: str, replace: bool = False):
             ).encode() + path.read_bytes() + f"\r\n--{boundary}--".encode()
     r = s.post(UPLOAD, params={"uploadType": "multipart", "fields": "id"}, data=body,
                headers={"Content-Type": f"multipart/related; boundary={boundary}"})
-    if r.status_code >= 300 and is_md:       # markdown import refused -> plain text
+    if r.status_code >= 300 and path.suffix.lower() == ".md":   # import refused -> plain text
         meta.pop("mimeType")
         return _upload_file_plain(s, path, parent, meta)
     _ok(r)
@@ -183,7 +193,7 @@ def upload(src: str, replace: bool = False, root_name: str = ROOT_NAME):
                 sub = _find(s, p.name, parent) or _folder(s, p.name, parent)
                 print(f" {p.name}/")
                 walk(p, sub)
-            else:
+            elif not _skip(p):
                 _upload_file(s, p, parent, replace)
 
     day = _find(s, src_p.name, root) or _folder(s, src_p.name, root)
@@ -230,7 +240,9 @@ def sync(local_root: Path = LOCAL_ROOT):
                 sub = _find(s, p.name, parent) or _folder(s, p.name, parent)
                 walk(p, sub, f"{label}/{p.name}")
                 continue
-            name = p.stem if p.suffix.lower() == ".md" else p.name
+            if _skip(p):
+                continue
+            name = p.stem if p.suffix.lower() in (".md", ".docx") else p.name
             old = _find(s, name, parent)
             if old and _drive_time(s, old) >= p.stat().st_mtime:
                 counts["same"] += 1
