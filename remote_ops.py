@@ -361,6 +361,8 @@ PY_VERBS = {
     # order code path at all. saty_mail_to writes the recipient list to a
     # file on Pi 1 because the repo is public and addresses must not be in it.
     "saty_mail_to": (True,  False),
+    # SATY-BOT-JOURNAL's sheet ID, kept only on Pi 1 (saty_journal.py).
+    "saty_journal_id": (True, False),
     "saty_start":   (False, False),
     "saty_on":      (False, False),
     "saty_off":     (False, False),
@@ -976,6 +978,42 @@ SATY_MAX_LAUNCHES = 30               # per day; a crash loop must not run foreve
 SATY_BARS = (10, 3, "tw", "wr")
 
 
+def _saty_journal_id(arg: str):
+    """Save SATY-BOT-JOURNAL's sheet ID on Pi 1 and prove the bots can open it.
+    Takes the ID or the whole link. The repo is public, so the ID lives only
+    in ~/.config/myTrading/saty-journal-id."""
+    import re
+    import saty_journal
+    a = (arg or "").strip()
+    m = re.search(r"/d/([A-Za-z0-9_-]{20,})", a) or re.fullmatch(r"([A-Za-z0-9_-]{20,})", a)
+    if not m:
+        cur = saty_journal.sheet_id()
+        return 2, ("give the SATY-BOT-JOURNAL link or its ID (the part between "
+                   "/d/ and /edit).\n  e.g.  saty_journal_id  "
+                   "https://docs.google.com/spreadsheets/d/<ID>/edit\n"
+                   f"Now: {'set' if cur else 'not set'}.")
+    sid = m.group(1)
+    f = saty_journal.ID_FILE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(sid + "\n")
+    try:
+        f.chmod(0o600)
+    except OSError:
+        pass
+    try:
+        j = saty_journal.Journal("check")
+        book = j._open()
+        tabs = [w.title for w in book.worksheets()]
+        return 0, (f"Saved. The SATY bots can open '{book.title}' "
+                   f"({len(tabs)} tab(s): {', '.join(tabs)}).\n"
+                   "From the next session each bot writes its day there: "
+                   "tabs '10m YYYY-MM', '3m YYYY-MM', 'TW YYYY-MM', 'WR YYYY-MM', "
+                   "'LIVE YYYY-MM' and 'DAYS YYYY-MM'.")
+    except Exception as e:                               # noqa: BLE001
+        return 1, (f"Saved, but the bots could NOT open it ({type(e).__name__}: {e}).\n"
+                   "Check the sheet is shared as Editor with the ops service account.")
+
+
 def _saty_key(bar):
     b = str(bar).lower()
     return b if b in ("tw", "wr") else int(bar)
@@ -1262,6 +1300,8 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
             pass
         return 0, (f"SATY emails (both bots) will go to {len(emails)} address(es):\n  "
                    + "\n  ".join(emails))
+    if verb == "saty_journal_id":
+        return _saty_journal_id(arg)
     if verb.startswith("saty_live_"):
         return _saty_live(verb)
     bars, rest = _saty_args(arg)
@@ -1969,6 +2009,7 @@ VERB_DOCS = [
     ("orders_doc", "—", "orders_doc", "Rebuild the howOrdersWork tab in the ORDERS book — every column, both trigger kinds, all four Qty forms, chaining and the status vocabulary."),
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
+    ("saty_journal_id", "the SATY-BOT-JOURNAL link (or its ID)", "saty_journal_id  https://docs.google.com/spreadsheets/d/<ID>/edit", "Where the SATY bots write their day for later study (saty_journal.py): one tab per bot per month (10m / 3m / TW / WR / LIVE YYYY-MM) plus DAYS YYYY-MM. Key events only: each emailed step, a checkpoint every 30 min, each ATR level the day reaches, every trade, a day summary. Saves the ID only on Pi 1 (public repo) and checks the bots can open the sheet. Writes nothing to the sheet itself."),
     ("saty_status", "blank, 10, 3, tw or wr", "saty_status", "SPX 0DTE paper bots (10-min, 3-min, tw = Time Warp 3m/10m, wr = Wave Rider; add 10, 3, tw or wr for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
     ("cc_setup", "—", "cc_setup", "Lay out the CC-CSP tab in the ORDERS book: analytics in rows 1-4 (CC total, CSP total, all, average per month, last month, this month, open rows, SoFi / Schwab totals), headers in row 6, monthly totals in O:S. Safe to re-run: it rewrites only the headers and formulas, never a trade row."),

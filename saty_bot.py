@@ -39,6 +39,9 @@ WHERE THINGS GO (all under ~/.local/state/myTrading/saty/)
                             waited); attached to the end-of-day email
     bot.log                 everything printed
     disabled                if present, the poller won't start the bot (saty_off)
+    SATY-BOT-JOURNAL        (Google Sheet, 2026-12-24) key events per bot per month:
+                            steps, 30-min checkpoints, levels reached, trades, day
+                            end. saty_journal.py; ID set with saty_journal_id
 
 HOW IT STARTS. Pi 1's ops poller runs every minute; on weekdays between 06:00
 and 12:55 PT it launches this detached under its own flock unless today's
@@ -874,6 +877,25 @@ def undo_false_holiday(day: date) -> bool:
     return True
 
 
+def journal_label() -> str:
+    """The bot's tab label in SATY-BOT-JOURNAL: 10m, 3m, TW or WR."""
+    return "WR" if WR else "TW" if WARP_MIN else f"{BAR_MIN}m"
+
+
+def open_journal(preview: bool):
+    """saty_journal.Journal for this bot, or None (preview, or no sheet ID).
+    Fail-soft: the journal can never stop the bot."""
+    if preview:
+        return None
+    try:
+        import saty_journal
+        j = saty_journal.Journal(journal_label(), log=log)
+        return j if j.on else None
+    except Exception as e:                               # noqa: BLE001
+        log(f"JOURNAL: off ({type(e).__name__}: {e})")
+        return None
+
+
 def run(preview: bool = False) -> int:
     day = now_et().date()
     if day.weekday() >= 5:
@@ -885,6 +907,8 @@ def run(preview: bool = False) -> int:
         return 0
     mkt = Market()
     eng, meta = load(day)
+    journal = open_journal(preview)
+    last_rib = None
 
     if not eng.s["steps"]:
         lv, vix, last_day = build_map(mkt, day)
@@ -898,6 +922,8 @@ def run(preview: bool = False) -> int:
         eng.s["history"] = paper_history()
         save(day, eng, meta)
         flush_mail(eng, meta, preview)
+        if journal:
+            journal.tick(now_et(), eng, meta)
         save(day, eng, meta)
 
     def quote(side, strike):
@@ -967,6 +993,7 @@ def run(preview: bool = False) -> int:
                 if last_bar and b["t"] <= datetime.fromisoformat(last_bar):
                     continue
                 rib = ribbon_for(b, closed, wclosed)
+                last_rib = rib
                 spy = None
                 sb = spy_bars.get(b["t"])
                 if sb:
@@ -1016,6 +1043,8 @@ def run(preview: bool = False) -> int:
             live.sync(now, eng, spx)
         save(day, eng, meta)
         flush_mail(eng, meta, preview)
+        if journal:
+            journal.tick(now, eng, meta, last_rib)
         save(day, eng, meta)
         if eng.s["closed"]:
             break
@@ -1038,6 +1067,15 @@ def run(preview: bool = False) -> int:
         send_trades_summary(eng, meta, preview)
     except Exception as e:                               # noqa: BLE001
         log(f"trades summary failed: {type(e).__name__}: {e}")
+    if journal:
+        try:
+            journal.day_end(now_et(), eng, meta)
+            if live is not None and live.st:
+                import saty_journal
+                saty_journal.live_trades(saty_journal.Journal("LIVE", log=log),
+                                         now_et(), live.st)
+        except Exception as e:                           # noqa: BLE001
+            log(f"JOURNAL: day end failed ({type(e).__name__}: {e})")
     save(day, eng, meta)
     (STATE_DIR / f"done-{day.isoformat()}").write_text(now_et().isoformat())
     log("session finished")
