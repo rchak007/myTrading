@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""
+saty_premarket.py — the overnight / pre-market read before the open, at Saty's time.
+
+Chakravarti, 2026-12-24: *"pretty soon we need that for the preparation,
+like for the pre-market preparation. We need to know what's going on ...
+run something pre-market to see if by then the extended for the night at
+least is given, and then in the pre-market we keep running and get the live
+bars."*
+
+Saty makes his SPY plan at about 8:10-8:15 AM ET (5:10-5:15 AM PT) on the
+SPY 10-minute WITH extended hours (Video 19), and said of the overnight
+read: "SPY 24H or ES is fine. I use SPY." (Discord, 2026-12-15).
+
+WHAT SCHWAB GIVES (tests on Pi 1, 2026-12-15 and 12-23):
+    /ES price history   LIVE all night, 18:00 ET -> now            -> primary
+    SPY price history   only 16:00-20:00 and 07:00-09:30 ET, and the night in
+                        progress is not published until it ends
+    SPY live quote      live all night; night_sampler.py stores it every
+                        5 min as hourly high/low/close                -> SPY 24H
+So this reads all three, says how far each one reaches (the last bar's time
+vs now: the "is it there yet?" check you asked for), and converts the
+overnight high / low to SPX points:
+    /ES  -> SPX: minus the basis at yesterday's 4 PM close (ES - SPX)
+    SPY  -> SPX: times the SPX / SPY close ratio
+
+THEN, against today's Day levels (yesterday's SPX close and daily ATR): where
+the pre-market sits (inside the trigger box, past a trigger, past the Golden
+Gate) and the two sides of a plan the way Saty draws them (V19): the level
+to break each way and the next targets. LOG ONLY: it changes nothing the
+bots do (our framing until the user decides).
+
+WHEN: the ops poller runs it twice each weekday, 05:15 and 06:15 PT (8:15
+and 9:15 ET, the second after the 8:30 ET news), and the `saty_premarket`
+verb runs it on demand. It emails the SATY list and writes rows to the
+journal's "PRE YYYY-MM" tab. Read-only: price history and quotes, no orders.
+
+    .venv/bin/python saty_premarket.py            # run now, email + journal
+    .venv/bin/python saty_premarket.py --print    # run now, print only
+"""
+from __future__ import annotations
+
+import sys
+from datetime import datetime, time as dtime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+ET = ZoneInfo("America/New_York")
+PT = ZoneInfo("America/Los_Angeles")
+CLOSE, OPEN = dtime(16, 0), dtime(9, 30)
+RUN_AT_PT = ("05:15", "06:15")           # 8:15 ET (Saty's plan) and 9:15 ET
+ES = "/ES"
+
+
+def _f(x, nd=2):
+    return "—" if x is None else f"{x:,.{nd}f}"
+
+
+def window(bars: list[dict], prev_day, day) -> list[dict]:
+    """Bars from yesterday's 16:00 ET up to today's 09:30 ET."""
+    return [b for b in bars
+            if (b["t"].date() == prev_day and b["t"].time() >= CLOSE)
+            or (prev_day < b["t"].date() < day)
+            or (b["t"].date() == day and b["t"].time() < OPEN)]
+
+
+def coverage(bars: list[dict], now: datetime, bar_min: int) -> dict:
+    """First / last bar, minutes behind now, and the hours covered (ET)."""
+    if not bars:
+        return {"n": 0}
+    last_end = bars[-1]["t"] + timedelta(minutes=bar_min)
+    hours = sorted({b["t"].strftime("%H") for b in bars})
+    return {"n": len(bars), "first": bars[0]["t"], "last": bars[-1]["t"],
+            "lag_min": max(0, int((now - last_end).total_seconds() // 60)),
+            "hours": hours,
+            "high": max(b["high"] for b in bars), "low": min(b["low"] for b in bars),
+            "last_px": bars[-1]["close"]}
+
+
+def es_basis(es: list[dict], spx_close: float, prev_day) -> float | None:
+    """ES - SPX at yesterday's 4 PM: the last ES bar that STARTS before 16:00."""
+    before = [b for b in es if b["t"].date() == prev_day and b["t"].time() < CLOSE]
+    return (before[-1]["close"] - spx_close) if before else None
+
+
+def night_samples(symbol: str, prev_day, day) -> list[dict]:
+    """night_sampler.py's hourly SPY bars for the night (ET hour starts)."""
+    try:
+        import saty_swing as ss
+        f = ss.CACHE_DIR / "night" / f"{symbol}.json"
+        out = []
+        for k, v in sorted(ss._night_load(f).items()):
+            t = datetime.fromisoformat(k)
+            t = t.astimezone(ET) if t.tzinfo else t.replace(tzinfo=ET)
+            out.append({"t": t, "high": v["h"], "low": v["l"], "close": v["c"]})
+        return window(out, prev_day, day)
+    except Exception:                                    # noqa: BLE001
+        return []
+
+
+def where(px: float, lv: dict) -> str:
+    """Where a price sits on today's Day levels."""
+    L, pc = lv["levels"], lv["prev_close"]
+    order = [("full", "+1 ATR"), ("786", "+78.6%"), ("mid", "+61.8% Golden Fib"),
+             ("half", "+50%"), ("gg", "+38.2% Golden Gate"), ("trigger", "the CALL trigger")]
+    for k, name in order:
+        if px >= L[k][0]:
+            return f"above {name} ({_f(L[k][0])})"
+    for k, name in reversed(order):
+        nm = name.replace("+", "−").replace("CALL", "PUT")
+        if px <= L[k][1]:
+            return f"below {nm} ({_f(L[k][1])})"
+    side = "above" if px >= pc else "below"
+    return (f"inside the trigger box ({_f(L['trigger'][1])} – {_f(L['trigger'][0])}), "
+            f"{side} the previous close {_f(pc)}")
+
+
+def ladder(lv: dict) -> list[tuple[str, float]]:
+    """Every Day level with the previous close, low to high."""
+    L, pc = lv["levels"], lv["prev_close"]
+    names = {"trigger": "trigger", "gg": "38.2%", "half": "50%", "mid": "61.8%",
+             "786": "78.6%", "full": "1 ATR"}
+    out = [("previous close", pc)]
+    for k, n in names.items():
+        out.append((("CALL " + n) if k == "trigger" else ("+" + n), L[k][0]))
+        out.append((("PUT " + n) if k == "trigger" else ("−" + n), L[k][1]))
+    return sorted(out, key=lambda x: x[1])
+
+
+def plan(px: float, lv: dict) -> list[str]:
+    """Both sides, Saty-style (V19): the nearest level each way is the one to
+    break and hold; the next levels are the targets. Past the CALL trigger,
+    that makes 38.2% the upside break and the trigger the downside one, as in
+    his 417C / 414P plan."""
+    lad = ladder(lv)
+    up = [x for x in lad if x[1] > px]
+    dn = [x for x in reversed(lad) if x[1] < px]
+    out = []
+    for word, side in (("UP", up), ("DOWN", dn)):
+        if not side:
+            out.append(f"{word}: past ±1 ATR already: extensions only, no plan level.")
+            continue
+        tg = ", ".join(f"{n} {_f(v)}" for n, v in side[1:4]) or "extensions"
+        out.append(f"{word}: break and hold {side[0][0]} {_f(side[0][1])} -> targets {tg}")
+    out.append("Stop and reverse (Saty, V19): if the other side's level breaks, "
+               "cut and take the other side. (Log only: the bots don't do this yet.)")
+    return out
+
+
+def read(mkt=None, now: datetime | None = None, log=print) -> dict:
+    """Everything above as a dict plus text lines. Never raises."""
+    import saty_bot as sb
+    now = now or datetime.now(ET)
+    day = now.date()
+    out = {"at": now, "lines": [], "ok": False}
+    try:
+        mkt = mkt or sb.Market()
+        lv, vix, last_day = sb.build_map(mkt, day)
+        if not lv:
+            out["lines"].append("Could not build today's map (no SPX daily bars).")
+            return out
+        prev = last_day
+        spx_close = lv["prev_close"]
+        es_all = mkt.candles(ES, minutes=5, days=5, ext=True)
+        es = window(es_all, prev, day)
+        basis = es_basis(es_all, spx_close, prev)
+        spy = window(mkt.candles("SPY", minutes=1, days=5, ext=True), prev, day)
+        spy_d = [b for b in mkt.candles("SPY", minutes=None, days=0) if b["t"].date() <= prev]
+        ratio = (spx_close / spy_d[-1]["close"]) if spy_d else None
+        samples = night_samples("SPY", prev, day)
+        ce, cs, cn = coverage(es, now, 5), coverage(spy, now, 1), coverage(samples, now, 60)
+        L = out["lines"]
+        L.append(f"Today's Day levels: prev close {_f(spx_close)} ({prev:%a %b %d}), "
+                 f"ATR {_f(lv['atr'])}. CALL trigger {_f(lv['levels']['trigger'][0])}, "
+                 f"PUT trigger {_f(lv['levels']['trigger'][1])}. VIX {_f(vix)}.")
+        L.append("")
+        L.append("WHAT SCHWAB HAS (since yesterday 4 PM ET):")
+
+        def src(name, c, conv, unit):
+            if not c.get("n"):
+                return f"  {name}: NOTHING for the night yet."
+            hi, lo, last = (conv(c["high"]), conv(c["low"]), conv(c["last_px"])) \
+                if conv else (None, None, None)
+            return (f"  {name}: {c['n']} {unit} bars, {c['first']:%a %H:%M} → "
+                    f"{c['last']:%a %H:%M} ET ({c['lag_min']} min behind now); hours "
+                    f"{','.join(c['hours'])}. In SPX points: high {_f(hi)}, low {_f(lo)}, "
+                    f"last {_f(last)}.")
+        L.append(src("/ES futures", ce, (lambda x: x - basis) if basis is not None else None,
+                     "5-min") + (f" (basis ES−SPX {_f(basis)})" if basis is not None else
+                                 " (no 4 PM basis: can't convert)"))
+        L.append(src("SPY history", cs, (lambda x: x * ratio) if ratio else None, "1-min"))
+        L.append(src("SPY 24H samples (night_sampler)", cn,
+                     (lambda x: x * ratio) if ratio else None, "1-hour"))
+        # The best live read: /ES first (Saty: ES is fine), else SPY.
+        px = None
+        if ce.get("n") and basis is not None:
+            px, from_ = ce["last_px"] - basis, "/ES"
+            hi, lo = ce["high"] - basis, ce["low"] - basis
+        elif cs.get("n") and ratio:
+            px, from_ = cs["last_px"] * ratio, "SPY"
+            hi, lo = cs["high"] * ratio, cs["low"] * ratio
+        if px is None:
+            L.append("")
+            L.append("No overnight price to read yet.")
+            return out
+        out.update(px=px, src=from_, on_high=hi, on_low=lo, basis=basis, vix=vix,
+                   es=ce, spy=cs, samples=cn, ok=True)
+        L.append("")
+        L.append(f"PRE-MARKET (from {from_}): SPX ≈ {_f(px)}, {where(px, lv)}. "
+                 f"Overnight high {_f(hi)} (supply), low {_f(lo)} (demand).")
+        L.append("PLAN, both sides (log only, our framing of Saty's V19 method):")
+        L += ["  " + x for x in plan(px, lv)]
+    except Exception as e:                               # noqa: BLE001
+        out["lines"].append(f"Pre-market read failed: {type(e).__name__}: {e}")
+        log(f"premarket read failed: {type(e).__name__}: {e}")
+    return out
+
+
+def send(r: dict, log=print) -> bool:
+    """Email the SATY list and write the journal's PRE tab."""
+    now = r["at"]
+    pt = now.astimezone(PT)
+    body = "\n".join(r["lines"])
+    ok = False
+    try:
+        import saty_mail
+        ok = saty_mail.send(f"[SATY PRE-MARKET] {pt:%a %b %d} {pt:%I:%M %p} PT", body,
+                            log=log)
+    except Exception as e:                               # noqa: BLE001
+        log(f"premarket email failed: {type(e).__name__}: {e}")
+    try:
+        import saty_journal
+        j = saty_journal.Journal("PRE", log=log)
+        if j.on:
+            if r.get("ok"):
+                j.add(now, "PRE-MARKET", spx=r["px"],
+                      detail=(f"from {r['src']}; overnight high {_f(r['on_high'])}, "
+                              f"low {_f(r['on_low'])}; /ES {r['es'].get('n', 0)} bars "
+                              f"({r['es'].get('lag_min', '—')} min behind), SPY "
+                              f"{r['spy'].get('n', 0)} bars, SPY 24H "
+                              f"{r['samples'].get('n', 0)} hours"))
+            for line in r["lines"]:
+                if line.strip().startswith(("PRE-MARKET", "UP:", "DOWN:", "No ")):
+                    j.add(now, "PLAN" if "UP:" in line or "DOWN:" in line else "NOTE",
+                          detail=line.strip())
+            j.flush()
+    except Exception as e:                               # noqa: BLE001
+        log(f"premarket journal failed: {type(e).__name__}: {e}")
+    return ok
+
+
+def main(argv=None) -> int:
+    argv = argv or sys.argv[1:]
+    r = read()
+    print("\n".join(r["lines"]))
+    if "--print" not in argv:
+        send(r)
+    return 0 if r.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

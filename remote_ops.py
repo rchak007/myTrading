@@ -118,6 +118,7 @@ LOGS = {
     "saty3":  STATE_DIR / "saty-3m" / "bot.log",       # the 3-min bot
     "satytw": STATE_DIR / "saty-3m-tw10" / "bot.log",  # 3-min candles, 10-min ribbon
     "satywr": STATE_DIR / "saty-3m-wr" / "bot.log",    # Wave Rider paper bot
+    "satypre": STATE_DIR / "saty-pre" / "premarket.log",  # saty_premarket.py
 }
 
 # Directories you may pass to ls. Same rule: key in, path out.
@@ -363,6 +364,8 @@ PY_VERBS = {
     "saty_mail_to": (True,  False),
     # SATY-BOT-JOURNAL's sheet ID, kept only on Pi 1 (saty_journal.py).
     "saty_journal_id": (True, False),
+    # The overnight / pre-market read (saty_premarket.py), on demand.
+    "saty_premarket": (False, False),
     "saty_start":   (False, False),
     "saty_on":      (False, False),
     "saty_off":     (False, False),
@@ -1158,6 +1161,48 @@ def _saty_launch(bar: int = 10, force: bool = False) -> tuple[int, str]:
                f"{_saty_logkey(bar)}")
 
 
+SATY_PRE_DIR = STATE_DIR / "saty-pre"
+
+
+def _saty_premarket_launch(tag: str):
+    """Run saty_premarket.py detached (it emails and writes the journal)."""
+    py, script = REPO / ".venv" / "bin" / "python", REPO / "saty_premarket.py"
+    if not script.exists():
+        return 1, "saty_premarket.py is not in the repo yet - git_pull first"
+    SATY_PRE_DIR.mkdir(parents=True, exist_ok=True)
+    fh = (SATY_PRE_DIR / "premarket.log").open("a", buffering=1)
+    fh.write(f"\n=== {tag} ===\n")
+    sp.Popen([str(py), str(script)], cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh,
+             stderr=sp.STDOUT, start_new_session=True)
+    audit(event="saty_premarket", tag=tag)
+    return 0, ("Pre-market read started: the email ([SATY PRE-MARKET]) arrives in "
+               "about a minute, and rows go to the journal's PRE tab. "
+               "Log: tail_log satypre")
+
+
+def saty_premarket_autostart(now=None) -> None:
+    """Weekdays at 05:15 and 06:15 PT (8:15 / 9:15 ET), once each."""
+    try:
+        from datetime import datetime as _dt
+        import saty_premarket
+        now = now or _dt.now()
+        if now.weekday() >= 5:
+            return
+        hm = now.strftime("%H:%M")
+        for at in saty_premarket.RUN_AT_PT:
+            if not (at <= hm < f"{int(at[:2]) + 1:02d}{at[2:]}"):
+                continue                       # within the hour after `at` only
+            mark = SATY_PRE_DIR / f"done-{now.date().isoformat()}-{at.replace(':', '')}"
+            if mark.exists():
+                continue
+            SATY_PRE_DIR.mkdir(parents=True, exist_ok=True)
+            mark.write_text(now.isoformat())
+            code, msg = _saty_premarket_launch(f"auto {at} PT")
+            print(f"saty premarket {at}: {msg}")
+    except Exception as e:                               # noqa: BLE001
+        print(f"saty premarket autostart skipped: {type(e).__name__}: {e}")
+
+
 def saty_autostart() -> None:
     """Called by every poll. Weekdays inside SATY_WINDOW (Pacific), start
     each bot if it isn't running, isn't done for the day and isn't OFF.
@@ -1302,6 +1347,8 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
                    + "\n  ".join(emails))
     if verb == "saty_journal_id":
         return _saty_journal_id(arg)
+    if verb == "saty_premarket":
+        return _saty_premarket_launch("verb")
     if verb.startswith("saty_live_"):
         return _saty_live(verb)
     bars, rest = _saty_args(arg)
@@ -2009,6 +2056,7 @@ VERB_DOCS = [
     ("orders_doc", "—", "orders_doc", "Rebuild the howOrdersWork tab in the ORDERS book — every column, both trigger kinds, all four Qty forms, chaining and the status vocabulary."),
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
+    ("saty_premarket", "—", "saty_premarket", "The overnight / pre-market read now (saty_premarket.py; it also runs by itself weekdays at 5:15 and 6:15 AM PT). Reads /ES futures bars (live all night), SPY history bars and the SPY 24H samples, says how far each one reaches, converts the overnight high / low to SPX, places the pre-market on today's ATR levels and writes Saty's two-sided plan (log only). Emails the SATY list and writes the journal's PRE tab. Read-only, no orders."),
     ("saty_journal_id", "the SATY-BOT-JOURNAL link (or its ID)", "saty_journal_id  https://docs.google.com/spreadsheets/d/<ID>/edit", "Where the SATY bots write their day for later study (saty_journal.py): one tab per bot per month (10m / 3m / TW / WR / LIVE YYYY-MM) plus DAYS YYYY-MM. Key events only: each emailed step, a checkpoint every 30 min, each ATR level the day reaches, every trade, a day summary. Saves the ID only on Pi 1 (public repo) and checks the bots can open the sheet. Writes nothing to the sheet itself."),
     ("saty_status", "blank, 10, 3, tw or wr", "saty_status", "SPX 0DTE paper bots (10-min, 3-min, tw = Time Warp 3m/10m, wr = Wave Rider; add 10, 3, tw or wr for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
@@ -2167,6 +2215,7 @@ def main() -> int:
     # The SPX 0DTE paper bot starts itself from here: the poller already
     # runs every minute on Pi 1, so no crontab edit and no login is needed.
     if not args.dry_run:
+        saty_premarket_autostart()
         saty_autostart()
 
     ws = open_sheet()
