@@ -2819,8 +2819,9 @@ def build_saty_summary(tickers, signals_df, positions=None, crypto=False) -> lis
 
     Three tables side by side, the same columns in each (ticker, MULTI-DAY,
     SWING, POSITION) — only the row order differs: A:D by MULTI-DAY
-    strength, E:H by SWING, I:L by POSITION. Strength = saty_swing.strength
-    (1 = all 4 agree ... 13 = no read; our framing), ties by ticker.
+    strength, E:H by SWING, I:L by POSITION. Order = saty_swing.sort_key:
+    READY first, then SETUP, then the rest; within each, strength (1 = all
+    4 agree ... 13 = no read; our framing); ties by ticker.
     """
     import saty_swing
     modes = saty_swing.MODES
@@ -2836,7 +2837,7 @@ def build_saty_summary(tickers, signals_df, positions=None, crypto=False) -> lis
             continue
         t = str(row["Ticker"]).upper()
         recs.append({"t": t, "name": _ticker_qty(t, held, crypto),
-                     "rank": {m: saty_swing.strength(row, m) for m in modes},
+                     "rank": {m: saty_swing.sort_key(row, m) for m in modes},
                      "cells": [_summary_cell(row, m, crypto) for m in modes]})
     if not recs:
         return []

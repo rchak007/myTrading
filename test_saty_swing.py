@@ -253,6 +253,17 @@ def test_saty_summary_three_tables_each_sorted_by_its_own_mode():
     assert d[6].startswith("🟢 CALL READY")
 
 
+def test_saty_summary_any_ready_sorts_above_the_waits():
+    """2026-12-24: HYPE CALL READY with a compression read sat among the WAITs."""
+    import orders_sheet as osh
+    coil = _go("HYP", "READY", "CALL")
+    coil["SatyMD_PO_Comp"] = True                          # COMBINED: WAIT — compression
+    sig = pd.DataFrame([_go("AAA"), _go("BBB"), coil, _go("NOS", "READY", "PUT"),
+                        _go("SSS", "SETUP", "CALL")])
+    rows = osh.build_saty_summary({"AAA", "BBB", "HYP", "NOS", "SSS"}, sig)
+    assert [r[0] for r in rows[1:]] == ["NOS", "HYP", "SSS", "AAA", "BBB"]
+
+
 def test_saty_crypto_summary_has_no_qty_suffix():
     import orders_sheet as osh
     sig = pd.DataFrame([_go("TAO-USD", "READY", "CALL")])

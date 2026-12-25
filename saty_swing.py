@@ -1272,3 +1272,19 @@ def strength(row, mode: str) -> int:
     if not state_of(row, mode):
         return 13
     return combo_ttm(row, mode)[0]
+
+
+STATE_TIER = {"READY": 0, "SETUP": 1}
+
+
+def sort_key(row, mode: str) -> tuple[int, int]:
+    """Summary order: the state first, then strength within it.
+
+    Chakravarti, 2026-12-24: HYPE was CALL READY but its COMBINED read was
+    "WAIT — compression", so it sorted among the WAITs. *"Shouldn't you put
+    call ready after the put? ... the waits are later"* — every READY (call
+    or put) on top, then SETUP, then the rest; strength orders each group."""
+    st = state_of(row, mode)
+    if not st:
+        return (3, 13)
+    return (STATE_TIER.get(st, 2), strength(row, mode))
