@@ -112,6 +112,28 @@ GG_FINISH_BY_HOUR = {9: 0.61, 10: 0.62, 11: 0.54, 12: 0.51, 13: 0.43,
 
 SIDE_SIGN = {"CALL": +1, "PUT": -1}
 
+# ── "SATY LATEST" rules (2026-12-24) ─────────────────────────────────────
+# User: *"the time warp one will be according to what Saty's latest is with
+# all the 30 videos"*. Set per bot by the runner (state["rules"] = "latest";
+# the 3m/10m Time Warp bot only). Every other bot keeps the rules above.
+# What changes, and where Saty says it (YOUTUBE/00 - SATY STRATEGY):
+#   entry   a touch of the 8-13 zone; a pullback deeper than the 13 waits
+#           for price to recover the 13 first (V17 [02:33], V18 [08:11]-[09:05])
+#   strike  the closest $5 strike to the NEXT level, on its in-the-money side:
+#           calls just below it, puts just above it (V18 [09:22])
+#   trim    half at 50% (V24 [09:44]: "take profit at the 50 ... the 61.8,
+#           ... leave runners")
+#   runner  stops are market levels only (V29 [18:22]): each new ATR level
+#           reached moves the SPX stop to the level below it (V18 [22:36]
+#           "move stops up as levels break"; V24 [06:42] 70% next level), and a
+#           close through the 21 = out (the bottom of the 13-21 zone, V17).
+#           No option-% trail. +1 ATR still sells the rest (V3 [21:44]).
+#   before the trim: unchanged (48 EMA close, prev-close close; V17-V19).
+LADDER = ("trigger", "gg", "half", "mid", "786", "full")
+LADDER_NAME = {"trigger": "the trigger", "gg": "38.2% (Golden Gate)", "half": "50%",
+               "mid": "61.8% (Golden Fib)", "786": "78.6%", "full": "+1 ATR"}
+LATEST_TRIM = "half"
+
 
 def _t(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
@@ -170,6 +192,41 @@ class Engine:
         }
 
     # ── helpers ──────────────────────────────────────────────────────────
+    @property
+    def latest(self) -> bool:
+        """The "Saty latest" rules (Time Warp bot, 2026-12-24)."""
+        return self.s.get("rules") == "latest"
+
+    def next_level(self, price: float, side: str) -> tuple[str, float] | None:
+        """The first ladder level beyond `price` in the trade's direction."""
+        for k in LADDER:
+            v = self.lv(k, side)
+            if self.past(v, price, side):
+                return k, v
+        return None
+
+    def strike_for(self, spx: float, side: str) -> tuple[int, str]:
+        """Strike and the reason. Latest: closest $5 to the next level on its
+        ITM side (V18). Otherwise: nearest $5 to SPX (at the money)."""
+        if self.latest:
+            nl = self.next_level(spx, side)
+            if nl:
+                k, v = nl
+                if side == "CALL":
+                    st = int(v // STRIKE_STEP * STRIKE_STEP)
+                else:
+                    st = int(-(-v // STRIKE_STEP) * STRIKE_STEP)
+                return st, (f"closest $5 to the next level, {LADDER_NAME[k]} {_f(v)}, "
+                            f"on its in-the-money side (Saty, V18)")
+        return int(round(spx / STRIKE_STEP) * STRIKE_STEP), f"nearest $5 to SPX {_f(spx)}"
+
+    def trim_level(self, tr: dict | None = None) -> str:
+        """The first profit level. Latest: 50%, or 61.8% when the entry was
+        already past 50% (so the trim can't fire on the entry tick)."""
+        if not self.latest:
+            return "mid"
+        return (tr or {}).get("trim_lvl") or LATEST_TRIM
+
     @property
     def bar(self) -> str:
         """'10-min' or '3-min': the runner stores its bar length in the state
@@ -552,6 +609,15 @@ class Engine:
             s["phase"], s["side"], s["last_skip"] = "ARMED", side, None
             s["armed_sq"] = [sq_good, sq_why]
             ema8 = s["armed_ema8"] = rib["ema8"]
+            s["armed_ema13"] = rib.get("ema13")
+            if self.latest and rib.get("ema13") is not None:
+                self.step(11, now,
+                          f"SETUP OK - not in yet. Waiting for the pullback into the "
+                          f"8-13 zone ({_f(ema8)} / {_f(rib['ema13'])}, tolerance "
+                          f"{_f(PULLBACK_TOL_ATR * s['atr'], 1)} pts) while still {word} "
+                          f"{_f(trig)}. Deeper than the 13: wait for price to recover "
+                          f"it first (Saty, V17 / V18). Don't chase.")
+                return
             self.step(11, now,
                       f"SETUP OK - not in yet. Waiting for the pullback: SPX "
                       f"{'dips' if side == 'CALL' else 'bounces'} to the 8 EMA "
@@ -592,10 +658,13 @@ class Engine:
         # missed is taken here, at the bar's close.
         touched = (lo <= ema8 + tol) if side == "CALL" else (hi >= ema8 - tol)
         s["armed_ema8"] = ema8           # the live touch uses the newest 8 EMA
+        s["armed_ema13"] = rib.get("ema13")
         if not touched:
             return
         if now.time() < FIRST_ENTRY:
             return
+        if self.latest and self._too_deep(c, side):
+            return                       # closed past the 13: wait for it to recover
         self.step(11, now,
                   f"PULLBACK: bar {'low' if side == 'CALL' else 'high'} "
                   f"{_f(lo if side == 'CALL' else hi)} reached the 8 EMA "
@@ -622,16 +691,27 @@ class Engine:
             return                     # back in the box: no entry; the bar close decides
         if self.reached(spx, self.lv("mid", side), side):
             return
+        if self.latest and self._too_deep(spx, side):
+            return                     # deeper than the 13: wait for it to recover
         self.step(11, now,
                   f"PULLBACK: SPX {_f(spx)} touched the 8 EMA zone ({_f(ema8)} "
                   f"+/- {_f(tol, 1)}) while still past the trigger "
                   f"{_f(self.lv('trigger', side))}. Entering now - no bar close needed.")
         self._enter(now, side, spx, quote)
 
+    def _too_deep(self, price: float, side: str) -> bool:
+        """Latest rules: price past the 13 EMA by more than the tolerance, on
+        the wrong side (CALL: below it). Saty: "wait for it to recover the 13"."""
+        e13 = self.s.get("armed_ema13")
+        if e13 is None:
+            return False
+        tol = PULLBACK_TOL_ATR * self.s["atr"]
+        return price < e13 - tol if side == "CALL" else price > e13 + tol
+
     # ── steps 13-16 ──────────────────────────────────────────────────────
     def _enter(self, now, side, spx, quote):
         s = self.s
-        strike = int(round(spx / STRIKE_STEP) * STRIKE_STEP)
+        strike, strike_why = self.strike_for(spx, side)
         q = quote(side, strike) if quote else None
         if not q or q.get("mid") in (None, 0):
             self.step(13, now, f"Strike {strike} {side[0]} chosen, but NO QUOTE "
@@ -639,8 +719,8 @@ class Engine:
             return
         nxt = self.lv("gg", side)
         self.step(13, now,
-                  f"Strike: SPXW {strike}{side[0]} 0DTE (nearest $5 to SPX "
-                  f"{_f(spx)}; next level {_f(nxt)}). {q.get('symbol', '')} "
+                  f"Strike: SPXW {strike}{side[0]} 0DTE ({strike_why}; SPX {_f(spx)}; "
+                  f"next level {_f(nxt)}). {q.get('symbol', '')} "
                   f"bid {_f(q['bid'])} / ask {_f(q['ask'])} / mid {_f(q['mid'])}.")
         sq_good, sq_why = (s.pop("armed_sq", None) or [False, "no squeeze read"])
         n = CONTRACTS_SQUEEZE if sq_good else CONTRACTS
@@ -654,11 +734,13 @@ class Engine:
                     f"${_f(q['mid'] * OPTION_STOP * 100 * n, 0)}" if OPTION_STOP else
                     "technical stop (no option-% stop), so the whole premium is "
                     "at risk")
+        tname = ("61.8%" if self.reached(spx, self.lv("half", side), side) else "50%") \
+            if self.latest else "61.8%"
         self.step(14, now,
                   f"Size: {n} contract(s) ({why_n}) at ${_f(q['mid'] * 100 * n, 0)} "
                   f"premium; {risk_txt}. Plan: "
-                  + (f"sell {trim_n} at 61.8%, {n - trim_n} runner(s) on a rising stop."
-                     if trim_n else "1 contract - stop to entry at 61.8%, then it runs "
+                  + (f"sell {trim_n} at {tname}, {n - trim_n} runner(s) on a rising stop."
+                     if trim_n else f"1 contract - stop to entry at {tname}, then it runs "
                      "on a rising stop."))
         entry = round(q["mid"], 2)
         self.step(15, now, f"PAPER BUY {n} x {q.get('symbol') or f'SPXW {strike}{side[0]}'} "
@@ -673,8 +755,10 @@ class Engine:
                   f"STOP written: {opt_txt}a {self.bar} close {word} the 48 EMA"
                   f"{' (now ' + _f(e48) + ')' if e48 is not None else ''} - the "
                   f"technical stop - OR a {self.bar} close {word} prev close "
-                  f"{_f(stop_px)}. Targets: 61.8% {_f(self.lv('mid', side))}, "
-                  f"+1 ATR {_f(self.lv('full', side))}.")
+                  f"{_f(stop_px)}. Targets: "
+                  + (f"50% {_f(self.lv('half', side))} (trim), then level by level, "
+                     if self.latest else "")
+                  + f"61.8% {_f(self.lv('mid', side))}, +1 ATR {_f(self.lv('full', side))}.")
         s["trades"].append({
             "side": side, "strike": strike, "symbol": q.get("symbol"),
             "contracts": n, "entry": entry, "entry_at": _t(now),
@@ -686,6 +770,8 @@ class Engine:
             "ref_ext": (s["day_high"] if side == "CALL" else s["day_low"]),
             "lower_highs": 0, "swing_tc": None, "be_spx": None,
             "ema48_entry": e48,               # the technical stop line at entry
+            "trim_lvl": (("mid" if self.reached(spx, self.lv("half", side), side)
+                          else "half") if self.latest else None),
         })
         s["open"] = len(s["trades"]) - 1
         s["phase"] = "IN_TRADE"
@@ -767,9 +853,9 @@ class Engine:
             return
         if q and q.get("mid"):
             tr["last_mid"] = q["mid"]
-            if tr["trimmed"]:
+            if tr["trimmed"] and not self.latest:
                 self._trail(q["mid"])
-            if q["mid"] <= tr["stop_opt"]:
+            if tr["stop_opt"] and q["mid"] <= tr["stop_opt"]:
                 if not tr["trimmed"]:
                     why = (f"option hit the -{OPTION_STOP or MANUAL_OPTION_STOP:.0%} "
                            f"stop")
@@ -786,9 +872,11 @@ class Engine:
             self._exit(now, quote, 18, f"RUNNER STOP: SPX {_f(spx)} came back to "
                        f"{tr['spx_stop_name']} {_f(tr['spx_stop'])}.", q=q)
             return
-        if not tr["trimmed"] and self.reached(spx, self.lv("mid", side), side):
+        if not tr["trimmed"] and self.reached(spx, self.lv(self.trim_level(tr), side), side):
             self._trim(now, spx, q)
-        if (tr["trimmed"] and not tr.get("deep")
+        if self.latest and tr["trimmed"]:
+            self._ladder(now, spx, side)
+        if (not self.latest and tr["trimmed"] and not tr.get("deep")
                 and self.reached(spx, self.lv("786", side), side)):
             tr["deep"] = True
             tr["lock"] = RUNNER_LOCK_DEEP
@@ -803,6 +891,26 @@ class Engine:
         if self.reached(spx, self.lv("full", side), side):
             self._exit(now, quote, 18, f"RUNNER EXIT: SPX {_f(spx)} reached +1 ATR "
                        f"{_f(self.lv('full', side))}.", q=q)
+
+    def _ladder(self, now, spx, side):
+        """Latest rules: each new level reached moves the runner's SPX stop to
+        the level below it. Only ever up (in the trade's favour)."""
+        tr = self._trade()
+        best = tr.get("best_lvl", LADDER.index(self.trim_level(tr)))
+        for i in range(best + 1, len(LADDER) - 1):       # +1 ATR exits instead
+            if self.reached(spx, self.lv(LADDER[i], side), side):
+                best = i
+        if best == tr.get("best_lvl"):
+            return
+        tr["best_lvl"] = best
+        lo = LADDER[best - 1]
+        tr["spx_stop"], tr["spx_stop_name"] = self.lv(lo, side), LADDER_NAME[lo]
+        if best > LADDER.index(self.trim_level(tr)):
+            self.step(16, now, f"STOP RAISED: SPX {_f(spx)} reached "
+                      f"{LADDER_NAME[LADDER[best]]} ({_f(self.lv(LADDER[best], side))}). "
+                      f"Runner stop now SPX back to {LADDER_NAME[lo]} "
+                      f"({_f(tr['spx_stop'])}): level by level (Saty, V18 / V24).",
+                      title="Stop raised")
 
     def _trail(self, mid):
         """Ratchet the runner's option stop: never down, never below entry."""
@@ -819,15 +927,30 @@ class Engine:
         mid = q["mid"] if q and q.get("mid") else tr["last_mid"]
         tr["lock"] = RUNNER_LOCK
         tr["spx_stop"], tr["spx_stop_name"] = self.lv("gg", side), "38.2% (Golden Gate)"
-        tr["stop_opt"] = max(tr["stop_opt"], tr["entry"])
-        self._trail(mid)
-        plan = (f"Runner stop from here only moves UP: option trail "
+        if self.latest:
+            tr["stop_opt"] = 0.0
+            tl = self.trim_level(tr)
+            tr["best_lvl"] = LADDER.index(tl)
+            lo = LADDER[LADDER.index(tl) - 1]
+            tr["spx_stop"], tr["spx_stop_name"] = self.lv(lo, side), LADDER_NAME[lo]
+            plan = (f"Runner stops are market levels only: SPX back to {LADDER_NAME[lo]} "
+                    f"{_f(tr['spx_stop'])} now, and each new level reached moves it "
+                    f"to the level below (61.8% -> 50%, 78.6% -> 61.8%); or a "
+                    f"{self.bar} close through the 21 EMA (the bottom of the 13-21 zone). "
+                    f"+1 ATR {_f(self.lv('full', side))} sells the rest.")
+            what = "50%" if tl == "half" else "61.8%"
+        else:
+            what = "61.8%"
+        if not self.latest:
+            tr["stop_opt"] = max(tr["stop_opt"], tr["entry"])
+            self._trail(mid)
+            plan = (f"Runner stop from here only moves UP: option trail "
                 f"${_f(tr['stop_opt'])} (keeps {RUNNER_LOCK:.0%} of the best gain, "
                 f"never below entry ${_f(tr['entry'])}), SPX back to 38.2% "
                 f"{_f(tr['spx_stop'])}, or a {self.bar} close through the 21 EMA. "
                 f"At 78.6% it tightens; +1 ATR {_f(self.lv('full', side))} sells the rest.")
         if tr.get("trim_n"):
-            self.step(17, now, f"61.8% HIT: SPX {_f(spx)}, option ${_f(mid)}. Half was "
+            self.step(17, now, f"{what} HIT: SPX {_f(spx)}, option ${_f(mid)}. Half was "
                       f"already sold at the lower high, so the rest are runners now. "
                       + plan)
             return
@@ -835,13 +958,13 @@ class Engine:
             half = tr["contracts"] // 2
             tr["trim_px"], tr["trim_n"] = mid, half
             tr["trim_at"], tr["spx_trim"] = _t(now), spx
-            self.step(17, now, f"TRIM: SPX {_f(spx)} hit 61.8%. Paper-sold {half} of "
+            self.step(17, now, f"TRIM: SPX {_f(spx)} hit {what}. Paper-sold {half} of "
                       f"{tr['contracts']} at ${_f(mid)} ({(mid / tr['entry'] - 1):+.0%}, "
                       f"{_m((mid - tr['entry']) * 100 * half)} banked). "
                       f"{tr['contracts'] - half} runner(s) left. " + plan)
         else:
             self.step(17, now,
-                      f"61.8% HIT: SPX {_f(spx)}, option ${_f(mid)} "
+                      f"{what} HIT: SPX {_f(spx)}, option ${_f(mid)} "
                       f"({(mid / tr['entry'] - 1):+.0%}). 1 contract can't be halved, "
                       f"so it becomes the runner. " + plan)
 

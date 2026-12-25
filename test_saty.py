@@ -1035,3 +1035,91 @@ if __name__ == "__main__":
         print(f"  ok  {fn.__name__}")
     print(f"\n{len(fns)} passed")
 
+
+
+# ── "Saty latest" rules: the Time Warp bot only (2026-12-24) ────────────
+GG = LV["levels"]["gg"][0]           # 7346.96
+HALF = LV["levels"]["half"][0]       # 7362.38
+L786 = LV["levels"]["786"][0]        # 7399.73
+
+
+def latest():
+    e = fresh()
+    e.s["rules"] = "latest"
+    return e
+
+
+def test_latest_strike_trim_at_50_and_runner_stops_level_by_level():
+    e = latest()
+    opt = FakeOption(15.0)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7335, 7312, 7333), rib(7333), None, opt)
+    assert any("8-13 zone" in x["text"] for x in e.s["steps"] if x["n"] == 11)
+    e.on_bar(at(10, 0, 20), bar(10, 0, 7334, 7336, 7329, 7332),
+             rib(7332, ema8=7330), None, opt)
+    t = e.s["trades"][0]
+    # next level above 7332 is the Golden Gate 7346.96 -> 7345 calls (ITM side)
+    assert t["strike"] == 7345 and t["trim_lvl"] == "half"
+    opt.mid = 25.0
+    e.on_tick(at(10, 30), HALF + 0.5, opt)                 # 50% -> trim
+    assert t["trimmed"] and t["trim_n"] == 1 and t["trim_px"] == 25.0
+    assert t["stop_opt"] == 0.0 and abs(t["spx_stop"] - GG) < 1e-9
+    opt.mid = 32.0
+    e.on_tick(at(11, 0), MID + 0.5, opt)                   # 61.8% -> stop to 50%
+    assert abs(t["spx_stop"] - HALF) < 1e-9
+    opt.mid = 40.0
+    e.on_tick(at(11, 30), L786 + 1, opt)                   # 78.6% -> stop to 61.8%
+    assert abs(t["spx_stop"] - MID) < 1e-9
+    opt.mid = 31.0                                         # an option dip alone: no exit
+    e.on_tick(at(11, 40), L786 - 2, opt)
+    assert t["exit"] is None
+    e.on_tick(at(11, 50), MID - 0.5, opt)                  # back to 61.8% -> out
+    assert t["exit"] == 31.0 and "61.8%" in t["why"]
+    assert t["pnl"] == (25 - 15) * 100 + (31 - 15) * 100
+
+
+def test_latest_waits_when_the_pullback_is_deeper_than_the_13():
+    for rules, want in ((None, "IN_TRADE"), ("latest", "ARMED")):
+        e = fresh()
+        if rules:
+            e.s["rules"] = rules
+        opt = FakeOption(15.0)
+        e.on_tick(at(9, 45, 5), 7310.0)
+        e.on_bar(at(9, 50, 20), bar(9, 50, 7340, 7362, 7338, 7360),
+                 rib(7360, ema8=7356), None, opt)            # 13 EMA = 7355
+        assert e.s["phase"] == "ARMED"
+        e.on_tick(at(9, 52), 7340.0, opt)                     # 15 pts under the 13
+        assert e.s["phase"] == want, rules
+    e.on_tick(at(9, 54), 7350.0, opt)                         # recovered the 13 zone
+    assert e.s["phase"] == "IN_TRADE"
+
+
+def test_latest_entry_past_50_takes_profit_at_61_8():
+    e = latest()
+    opt = FakeOption(15.0)
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7360, 7372, 7358, 7370),
+             rib(7370, ema8=7366), None, opt)
+    e.on_tick(at(9, 52), 7368.0, opt)
+    t = e.s["trades"][0]
+    assert t["trim_lvl"] == "mid" and t["strike"] == 7375     # next level 61.8% 7377.79
+    e.on_tick(at(9, 55), 7369.0, opt)
+    assert not t["trimmed"]
+    e.on_tick(at(10, 5), MID + 0.5, opt)
+    assert t["trimmed"] and abs(t["spx_stop"] - HALF) < 1e-9
+
+
+def test_only_the_time_warp_bot_runs_latest_rules(tmp_path=None):
+    import saty_bot as sb
+    try:
+        sb.configure(3, 10)
+        eng, _ = sb.load(datetime(2030, 1, 2).date())
+        assert eng.latest
+        sb.configure(3)
+        eng, _ = sb.load(datetime(2030, 1, 2).date())
+        assert not eng.latest
+        sb.configure(10)
+        eng, _ = sb.load(datetime(2030, 1, 2).date())
+        assert not eng.latest
+    finally:
+        sb.configure(10)

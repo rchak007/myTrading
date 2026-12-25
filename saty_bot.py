@@ -402,7 +402,8 @@ def render(state: dict) -> tuple[str, str]:
                 f"61.8% {L['mid'][1]:,.2f}  -1 ATR {L['full'][1]:,.2f}\n"
                 f"  Phase now: {state['phase']}\n"
                 + (f"  TIME WARP: {BAR_MIN}-min candles, ribbon from {WARP_MIN}-min bars\n"
-                   if WARP_MIN else ""))
+                   f"  RULES: SATY LATEST (8-13 entry, next-level strike, 50% trim, "
+                   f"level-by-level runner)\n" if WARP_MIN else ""))
     lines = ["", "ALL STEPS SO FAR", "-" * 60]
     for s in steps:
         lines.append(f"Step {s['n']:>2} {s.get('title') or STEP_TITLES.get(s['n'], ''):<14} "
@@ -637,7 +638,8 @@ def render_html(state: dict) -> str:
             f'{state["prev_close"]:,.2f} · ATR {state["atr"]:,.2f} · VIX {state["vix"]:,.2f}'
             f' · phase <b>{esc(state["phase"])}</b>'
             + (f'<br><b>TIME WARP:</b> {BAR_MIN}-min candles, ribbon (8/13/21/48 EMA) '
-               f'from {WARP_MIN}-min bars' if WARP_MIN else '') + '</td></tr>'
+               f'from {WARP_MIN}-min bars<br><b>RULES: SATY LATEST</b> (8-13 entry, '
+               f'next-level strike, 50% trim, level-by-level runner)' if WARP_MIN else '') + '</td></tr>'
             f'<tr><th style="{th}"></th><th style="{th}">Trigger</th>'
             f'<th style="{th}">Golden Gate</th><th style="{th}">61.8%</th>'
             f'<th style="{th}">±1 ATR</th></tr>'
@@ -748,6 +750,12 @@ def load(day: date):
     else:
         eng, meta = Engine(), {"emailed": 0, "thread": None, "last_bar": None}
     eng.s["bar_min"] = BAR_MIN
+    # 2026-12-24: the Time Warp bot runs "Saty latest" (saty_engine LADDER
+    # block: 8-13 entry, next-level strike, 50% trim, level-by-level runner).
+    if WARP_MIN:
+        eng.s["rules"] = "latest"
+    else:
+        eng.s.pop("rules", None)
     return eng, meta
 
 
