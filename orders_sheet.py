@@ -2693,19 +2693,21 @@ def _paint_due(ws, marks, last_col, log=print) -> None:
 
 SATY_TAB = os.getenv("GSHEET_SATY_TAB", "SATY-Trades")
 SATY_CRYPTO_TAB = os.getenv("GSHEET_SATY_CRYPTO_TAB", "SATY-Crypto")
-# Chakravarti, 2026-12-12: *"WRite after row 51 - only ... I will use rows 1-50
-# for my notes stuff"*, *"column A we should use for TICKER on row 52"*. So:
-# rows 1-51 are his and never touched; row 52 is the header; A = ticker,
-# B = MULTI-DAY, C = SWING, D = POSITION, each with its TTM Squeeze under it.
-SATY_ROW0 = 52
-SATY_LAST = "Z"              # clear A52:Z — a stale wider layout must not linger
+# 2026-12-12 to 12-24 the block started at row 52 (rows 1-51 were his notes).
+# 2026-12-24 he moved his notes elsewhere: *"first top summary section 1 line
+# per ticker"* — A:D sorted by MULTI-DAY strength, E:H by SWING, I:L by
+# POSITION; ticker cell "ARM-18" when held. Then a blank row, then the
+# detailed block (A:D) as before. So the tab is written from row 1 now.
+SATY_ROW0 = 1
+SATY_LAST = "Z"              # clear A1:Z — a stale wider layout must not linger
+SATY_COLS = 12               # A:L, the three summary tables
 SATY_ORDER = {"READY": 0, "SETUP": 1, "LATE": 2, "EXTENDED": 3, "TRIGGER": 4,
               "WAIT": 5}
 
 
 def build_saty_trades(tickers, signals_df, positions=None, updated="",
                       crypto=False) -> list[list]:
-    """Rows for SATY-Trades / SATY-Crypto from row 52: [TICKER, MD, SW, POS].
+    """The detail block of SATY-Trades / SATY-Crypto (below the summary): [TICKER, MD, SW, POS].
 
     One ticker per block, the same ticker across all three columns. Sorted
     by the MULTI-DAY read: a CALL / PUT READY there first (his choice), then
@@ -2720,13 +2722,7 @@ def build_saty_trades(tickers, signals_df, positions=None, updated="",
     if signals_df is None or "Ticker" not in getattr(signals_df, "columns", []):
         rows.append(["", "— no SATY read this cycle —", "", ""])
         return rows
-    held = {}
-    try:
-        p = positions[positions["Acct"] != TOTAL]
-        q = pd.to_numeric(p["Qty"], errors="coerce").fillna(0)
-        held = q.groupby(p["Ticker"].astype(str).str.upper()).sum().to_dict()
-    except Exception:                                    # noqa: BLE001
-        pass
+    held = _held_by_ticker(positions)
     want = {str(t).upper() for t in tickers}
     sig = signals_df[signals_df["Ticker"].astype(str).str.upper().isin(want)]
     recs = []
@@ -2771,6 +2767,104 @@ def build_saty_trades(tickers, signals_df, positions=None, updated="",
     return rows
 
 
+def _held_by_ticker(positions) -> dict:
+    try:
+        p = positions[positions["Acct"] != TOTAL]
+        q = pd.to_numeric(p["Qty"], errors="coerce").fillna(0)
+        return q.groupby(p["Ticker"].astype(str).str.upper()).sum().to_dict()
+    except Exception:                                    # noqa: BLE001
+        return {}
+
+
+def _ticker_qty(t: str, held: dict, crypto: bool) -> str:
+    """ "ARM-18" when shares are held, else "ARM". Crypto: ticker only."""
+    q = float(held.get(t, 0) or 0)
+    if crypto or abs(q) < 1e-9:
+        return t
+    return f"{t}-{int(q) if abs(q - round(q)) < 1e-9 else round(q, 1)}"
+
+
+def _summary_cell(row, mode, crypto=False) -> str:
+    """All three reads for one mode in one cell: state, COMBINED, + TTM."""
+    import saty_swing
+    if not saty_swing.state_of(row, mode):
+        return "— no read —"
+    import re
+    head = saty_swing.dashboard_lines(row, mode, crypto=crypto)[0].split("  ·  ")[0]
+
+    def short(text):        # verdict + its first clause; numbers stay in the details
+        text = text.replace(" · TTM: no read", " · TTM no read")
+        h, _, tail = text.partition(" — ")
+        h = re.split(r": |; |\. ", h)[0]
+        tail = re.split(r": |; |\. | \(", tail)[0].rstrip(".")
+        return f"{h} — {tail}" if tail and len(tail) <= 60 else h
+
+    out = [head]
+    c1 = saty_swing.combo_line(row, mode)
+    if c1:
+        out.append("COMBINED: " + short(c1))
+    c2 = saty_swing.combo_ttm_line(row, mode)
+    if c2:
+        out.append("+ TTM: " + short(c2))
+    return "\n".join(out)
+
+
+SATY_MODE_NOTE = {"multiday": "1-2 day swings · pairs with 10-min and hourly",
+                  "swing": "1-3 weeks · pairs with 30-min and daily",
+                  "position": "weeks to months · daily"}
+
+
+def build_saty_summary(tickers, signals_df, positions=None, crypto=False) -> list[list]:
+    """Rows 1..N+1: header, then one row per ticker, SATY_COLS wide.
+
+    Three tables side by side, the same columns in each (ticker, MULTI-DAY,
+    SWING, POSITION) — only the row order differs: A:D by MULTI-DAY
+    strength, E:H by SWING, I:L by POSITION. Strength = saty_swing.strength
+    (1 = all 4 agree ... 13 = no read; our framing), ties by ticker.
+    """
+    import saty_swing
+    modes = saty_swing.MODES
+    if signals_df is None or "Ticker" not in getattr(signals_df, "columns", []):
+        return []
+    held = _held_by_ticker(positions)
+    want = {str(t).upper() for t in tickers}
+    sig = signals_df[signals_df["Ticker"].astype(str).str.upper().isin(want)]
+    recs = []
+    for _, r in sig.iterrows():
+        row = r.to_dict()
+        if not any(saty_swing.state_of(row, m) for m in modes):
+            continue
+        t = str(row["Ticker"]).upper()
+        recs.append({"t": t, "name": _ticker_qty(t, held, crypto),
+                     "rank": {m: saty_swing.strength(row, m) for m in modes},
+                     "cells": [_summary_cell(row, m, crypto) for m in modes]})
+    if not recs:
+        return []
+    head = []
+    for sort_m in modes:
+        head.append(f"TICKER (by {saty_swing.MODE_INFO[sort_m]['label'][5:]} strength)")
+        for m in modes:
+            i = saty_swing.MODE_INFO[m]
+            head.append(f"{i['label']} · {i['bar']} — {SATY_MODE_NOTE[m]}")
+    rows = [head]
+    tables = [sorted(recs, key=lambda x, m=m: (x["rank"][m], x["t"])) for m in modes]
+    for k in range(len(recs)):
+        line = []
+        for tb in tables:
+            line += [tb[k]["name"]] + tb[k]["cells"]
+        rows.append(line)
+    return rows
+
+
+def build_saty_tab(tickers, signals_df, positions=None, updated="",
+                   crypto=False) -> list[list]:
+    """The whole tab from row 1: the summary, a blank row, the detail block."""
+    summ = build_saty_summary(tickers, signals_df, positions, crypto=crypto)
+    det = build_saty_trades(tickers, signals_df, positions, updated, crypto=crypto)
+    rows = summ + ([[""]] if summ else []) + det
+    return [list(r) + [""] * (SATY_COLS - len(r)) for r in rows]
+
+
 SHEETS_QUOTA_WAIT = 65       # seconds; the write quota is per minute
 SHEETS_QUOTA_TRIES = 4
 
@@ -2800,7 +2894,7 @@ def _quota_retry(fn, *a, log=print, what="write", sleep=None, **kw):
 
 def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
                       updated="", tab=None, crypto=False, sleep=None) -> int:
-    """Write build_saty_trades() from A52 down. Rows 1-51 are never touched."""
+    """Write build_saty_tab() from A1 down: the summary, then the details."""
     tab = tab or SATY_TAB
     q = (lambda fn, *a, **kw: _quota_retry(fn, *a, log=log, what=tab, sleep=sleep, **kw))
     try:
@@ -2810,23 +2904,23 @@ def write_saty_trades(book, tickers, signals_df, positions=None, log=print,
             raise
         log(f"{tab}: no such tab — skipping")
         return 0
-    rows = build_saty_trades(tickers, signals_df, positions, updated, crypto=crypto)
+    rows = build_saty_tab(tickers, signals_df, positions, updated, crypto=crypto)
     need = SATY_ROW0 + len(rows) + 20
     if int(getattr(ws, "row_count", 0) or 0) < need:
         q(ws.resize, rows=need)
     end = max(need, int(getattr(ws, "row_count", 0) or 0))
     # Clear only as wide as the tab really is: a clear past the grid's last
     # column ("exceeds grid limits") failed the whole write once he deleted
-    # the old G:Z block's columns (2026-12-13). We need at least A:D.
+    # the old G:Z block's columns (2026-12-13). We need A:L for the summary.
     ncol = int(getattr(ws, "col_count", 0) or 0)
-    if ncol and ncol < 4:
-        q(ws.resize, cols=4)
-        ncol = 4
+    if ncol and ncol < SATY_COLS:
+        q(ws.resize, cols=SATY_COLS)
+        ncol = SATY_COLS
     last = SATY_LAST if not ncol or ncol >= 26 else chr(ord("A") + ncol - 1)
     q(ws.batch_clear, [f"A{SATY_ROW0}:{last}{end}"])
     q(ws.update, values=rows, range_name=f"A{SATY_ROW0}", value_input_option="RAW")
-    n = sum(1 for r in rows[1:] if r[0] and not str(r[0]).startswith("—"))
-    log(f"{tab}: {n} ticker(s) written from row {SATY_ROW0} (A:D)")
+    n = max(0, len(build_saty_summary(tickers, signals_df, positions, crypto=crypto)) - 1)
+    log(f"{tab}: {n} ticker(s) — summary rows 1-{n + 1} (A:L), details below")
     return n
 
 
@@ -2951,7 +3045,7 @@ def save_saty_inputs(tickers, positions, log=print, path: Path | None = None) ->
 
 
 def write_saty_crypto(book, log=print) -> bool:
-    """SATY-Crypto: the SATY-Trades read and layout (row 52, A:D) for every
+    """SATY-Crypto: the SATY-Trades read and layout (summary A:L from row 1, details below) for every
     crypto name in app.py, CRYPTO_DASHBOARD plus the bots' CRYPTO_TICKERS.
 
     Chakravarti, 2026-12-11. Prices from Yahoo, as the CRYPTO tab. Called by

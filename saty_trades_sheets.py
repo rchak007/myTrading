@@ -16,7 +16,7 @@ line is needed on Pi 1.
     .venv/bin/python saty_trades_sheets.py --force    # now, whatever the hour
 
 Tickers and held quantities come from the stocks job's last SATY-Trades write
-(orders_sheet.save_saty_inputs). Writes only SATY-Trades from row 52, as the
+(orders_sheet.save_saty_inputs). Writes only SATY-Trades from row 1 (summary, then details), as the
 stocks job does. Never raises.
 """
 from __future__ import annotations
@@ -56,11 +56,16 @@ def should_run(now=None) -> bool:
 
 
 def tickers_on_tab(book, osh) -> list[str]:
-    """Tickers in SATY-Trades column A below the header row (row 52)."""
+    """Tickers in SATY-Trades column A. Since 2026-12-24 the summary shows a
+    held name as "ARM-18": the "-<qty>" is dropped here."""
     import re
     col = book.worksheet(osh.SATY_TAB).col_values(1)[osh.SATY_ROW0:]
-    return sorted({c.strip().upper() for c in col
-                   if re.fullmatch(r"[A-Za-z][A-Za-z0-9.\-/]{0,9}", c.strip() or "")})
+    out = set()
+    for c in col:
+        c = re.sub(r"-\d+(\.\d+)?$", "", (c or "").strip()).upper()
+        if c != "TICKER" and re.fullmatch(r"[A-Z][A-Z0-9.\-/]{0,9}", c):
+            out.add(c)
+    return sorted(out)
 
 
 def run(log=print, force: bool = False) -> bool:

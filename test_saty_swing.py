@@ -143,7 +143,7 @@ def test_saty_trades_a_is_ticker_bcd_are_modes_ready_on_multiday_first():
     assert rows[-1][0] == "— NO READ —" and "ZZZ" in rows[-1][1]
 
 
-def test_saty_trades_writes_from_row_52_only():
+def test_saty_trades_writes_from_row_1():
     import orders_sheet as osh
 
     class WS:
@@ -157,8 +157,8 @@ def test_saty_trades_writes_from_row_52_only():
     book = type("B", (), {"worksheet": lambda self, n: ws})()
     sig = pd.DataFrame([_sig3("AAA", "WAIT", "")])
     osh.write_saty_trades(book, {"AAA"}, sig, None, log=lambda *_: None)
-    assert ws.updates == ["A52"]
-    assert ws.cleared and all(r.startswith("A52:") for r in ws.cleared)
+    assert ws.updates == ["A1"]
+    assert ws.cleared and all(r.startswith("A1:") for r in ws.cleared)
 
 
 def test_saty_trades_waits_out_the_sheets_write_quota():
@@ -182,7 +182,7 @@ def test_saty_trades_waits_out_the_sheets_write_quota():
     sig = pd.DataFrame([_sig3("AAA", "WAIT", "")])
     osh.write_saty_trades(book, {"AAA"}, sig, None, log=lambda *_: None,
                           sleep=slept.append)
-    assert ws.updates == ["A52"] and slept == [65, 65]
+    assert ws.updates == ["A1"] and slept == [65, 65]
 
 
 def test_saty_trades_clear_stays_inside_a_narrow_tab():
@@ -190,7 +190,7 @@ def test_saty_trades_clear_stays_inside_a_narrow_tab():
     import orders_sheet as osh
 
     class WS:
-        row_count, col_count = 100, 6
+        row_count, col_count = 100, 14
         def __init__(self): self.cleared, self.updates = [], []
         def batch_clear(self, r): self.cleared += r
         def update(self, values, range_name, value_input_option): self.updates.append(range_name)
@@ -202,13 +202,85 @@ def test_saty_trades_clear_stays_inside_a_narrow_tab():
     book = type("B", (), {"worksheet": lambda self, n: ws})()
     sig = pd.DataFrame([_sig3("AAA", "WAIT", "")])
     osh.write_saty_trades(book, {"AAA"}, sig, None, log=lambda *_: None)
-    assert ws.cleared == ["A52:F120"] or all(r.split(":")[1][0] == "F" for r in ws.cleared), ws.cleared
-    assert ws.updates == ["A52"]
+    assert all(r.split(":")[1][0] == "N" for r in ws.cleared), ws.cleared
+    assert ws.updates == ["A1"]
     ws2 = WS()
     ws2.col_count = 3
     book2 = type("B", (), {"worksheet": lambda self, n: ws2})()
     osh.write_saty_trades(book2, {"AAA"}, sig, None, log=lambda *_: None)
-    assert ws2.col_count == 4 and ws2.cleared[0].split(":")[1][0] == "D"
+    assert ws2.col_count == 12 and ws2.cleared[0].split(":")[1][0] == "L"
+
+
+def _go(t, md="WAIT", md_side="", sw="WAIT", sw_side="", ttm_md=None):
+    """A row where READY means all 3 agree (PO with the side, no divergence)."""
+    r = _sig3(t, md, md_side, sw=sw)
+    r["Saty_Side"] = sw_side
+    for p, side in (("SatyMD_", md_side), ("Saty_", sw_side)):
+        r[p + "PO"] = 30 if side == "CALL" else (-30 if side == "PUT" else 0)
+        r[p + "EMA8"] = 101
+    for k, v in (ttm_md or {}).items():
+        r["TTMMD_" + k] = v
+    return r
+
+
+def test_saty_summary_three_tables_each_sorted_by_its_own_mode():
+    """2026-12-24: A:D by MULTI-DAY strength, E:H by SWING, I:L by POSITION."""
+    import orders_sheet as osh
+    sig = pd.DataFrame([
+        _go("AAA"),
+        _go("BBB", "READY", "PUT"),                         # MD rank 3 (no TTM read)
+        _go("CCC", "READY", "CALL", ttm_md={"State": "FIRED", "Side": "BULL",
+                                             "Color": "aqua", "Fired_Ago": 1}),
+        _go("DDD", sw="READY", sw_side="CALL"),
+    ])
+    pos = pd.DataFrame([{"Ticker": "BBB", "Acct": "1", "Qty": 9},
+                        {"Ticker": "BBB", "Acct": osh.TOTAL, "Qty": 9},
+                        {"Ticker": "DDD", "Acct": "1", "Qty": 101.2}])
+    rows = osh.build_saty_tab({"AAA", "BBB", "CCC", "DDD"}, sig, pos)
+    assert all(len(r) == 12 for r in rows)
+    assert "MULTI-DAY" in rows[0][0] and "SWING" in rows[0][4] and "POSITION" in rows[0][8]
+    summ = rows[1:5]
+    md = [r[0] for r in summ]
+    assert md[:2] == ["CCC", "BBB-9"], md                  # strongest first
+    assert [r[4] for r in summ][0] == "DDD-101.2"          # SWING table
+    assert sorted(r[8] for r in summ) == sorted(md)        # same tickers
+    assert rows[5] == [""] * 12                            # blank, then details
+    assert rows[6][0] == "TICKER"
+    cell = summ[0][1]
+    assert cell.startswith("🟢 CALL READY") and "\nCOMBINED: " in cell and "\n+ TTM: " in cell
+    # the row is the same ticker across its own table
+    d = next(r for r in summ if r[4] == "DDD-101.2")
+    assert d[6].startswith("🟢 CALL READY")
+
+
+def test_saty_crypto_summary_has_no_qty_suffix():
+    import orders_sheet as osh
+    sig = pd.DataFrame([_go("TAO-USD", "READY", "CALL")])
+    pos = pd.DataFrame([{"Ticker": "TAO-USD", "Acct": "1", "Qty": 3}])
+    rows = osh.build_saty_summary({"TAO-USD"}, sig, pos, crypto=True)
+    assert rows[1][0] == "TAO-USD"
+
+
+def test_strength_ladder():
+    import saty_swing as sw
+    strong = _go("A", "READY", "CALL", ttm_md={"State": "FIRED", "Side": "BULL",
+                                                "Color": "aqua", "Fired_Ago": 2})
+    assert sw.strength(strong, "multiday") == 1
+    on = _go("A", "READY", "CALL", ttm_md={"State": "ON", "Side": "BEAR",
+                                            "Color": "red", "Dots": 3})
+    assert sw.strength(on, "multiday") == 2
+    assert sw.strength(_go("A"), "multiday") == 12          # WAIT, nothing
+    assert sw.strength({"Ticker": "A"}, "multiday") == 13   # no read
+
+
+def test_overnight_reads_tickers_without_the_qty_suffix():
+    import orders_sheet as osh
+    import saty_trades_sheets as sts
+    col = ["TICKER (by MULTI-DAY strength)", "ARM-18", "AEHR-9", "BRK-B", "NVDA",
+           "", "TICKER", "ARM", "— NOT READY —", "DDD-101.2"]
+    ws = type("W", (), {"col_values": lambda self, n: col})()
+    book = type("B", (), {"worksheet": lambda self, n: ws})()
+    assert sts.tickers_on_tab(book, osh) == ["AEHR", "ARM", "BRK-B", "DDD", "NVDA"]
 
 
 def test_hourly_rollup_matches_tradingview_hours_and_drops_the_live_one():

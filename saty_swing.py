@@ -1192,19 +1192,25 @@ def combo_line(row, mode: str) -> str:
     return c["text"] if c else ""
 
 
-def combo_ttm_line(row, mode: str) -> str:
+def combo_ttm(row, mode: str) -> tuple[int, str]:
     """combo() plus the TTM Squeeze: is energy stored (ON), released (FIRED),
     and is its momentum with the trade? The SPX bot already uses it the same
-    way — for SIZE, not as a gate (SATY-KNOWLEDGE, 2026-12-12)."""
+    way — for SIZE, not as a gate (SATY-KNOWLEDGE, 2026-12-12).
+
+    Returns (rank, text). rank 1 = strongest ... 13 = no read; the SATY-Trades
+    summary sorts on it (2026-12-24, our framing, not Saty's). The rank is set
+    in the same branch as the text so the two can never disagree."""
     import ttm_squeeze
     c = combo(row, mode)
     if not c:
-        return ""
+        return 13, ""
     T = MODE_INFO[mode]["ttm"]
     tg = (lambda k: row.get(T + k) if hasattr(row, "get") else None)
     st = str(tg("State") or "").strip().upper()
     if st not in ("ON", "FIRED", "OFF"):
-        return c["text"].split(" — ")[0] + " · TTM: no read"
+        nr = {"GO": 3, "SETUP": 5, "CAUTION": 6, "LATE": 9, "EXTENDED": 10,
+              "CHOP": 11}.get(c["key"], 12)
+        return nr, c["text"].split(" — ")[0] + " · TTM: no read"
     tside = str(tg("Side") or "").strip().upper()          # BULL / BEAR
     mom = ttm_squeeze.MOMENTUM.get(str(tg("Color") or ""), "")
     fading = "fading" in mom
@@ -1218,31 +1224,31 @@ def combo_ttm_line(row, mode: str) -> str:
 
     if key == "GO":
         if st == "FIRED" and with_us and not fading:
-            return (f"🟢🟢 STRONG {side} — all 4 agree: squeeze fired {arrow} "
+            return 1, (f"🟢🟢 STRONG {side} — all 4 agree: squeeze fired {arrow} "
                     f"{ago} bar(s) ago, momentum building. Full size (the SPX bot "
                     f"sizes up when the squeeze is on our side).")
         if st == "ON":
-            return (f"🟢 {side} READY + squeeze ON ({dots} red dots): energy stored; "
+            return 2, (f"🟢 {side} READY + squeeze ON ({dots} red dots): energy stored; "
                     f"the histogram leans {tside} ({'with' if with_us else 'against'} "
                     f"us). A fire {arrow} would add push.")
         if not with_us:
-            return (f"🟡 {side} READY, but TTM momentum is {mom} (against us): "
+            return 4, (f"🟡 {side} READY, but TTM momentum is {mom} (against us): "
                     f"smaller size.")
         if fading:
-            return (f"🟡 {side} READY, but TTM momentum is fading: near a "
+            return 4, (f"🟡 {side} READY, but TTM momentum is fading: near a "
                     f"take-profit zone; don't add size.")
-        return (f"🟢 {side} READY — TTM momentum {mom} agrees, no squeeze: "
+        return 3, (f"🟢 {side} READY — TTM momentum {mom} agrees, no squeeze: "
                 f"normal size.")
     if key in ("WAIT", "COIL"):
         if st == "ON":
-            return (f"⚪ WAIT — squeeze ON too ({dots} red dots): coiled. The "
+            return 8, (f"⚪ WAIT — squeeze ON too ({dots} red dots): coiled. The "
                     f"histogram leans {tside}; watch for a close past the "
                     f"{'call' if tside == 'BULL' else 'put'} trigger that way.")
         if st == "FIRED":
-            return (f"👀 WATCH — squeeze fired {arrow} {ago} bar(s) ago: if a bar "
+            return 7, (f"👀 WATCH — squeeze fired {arrow} {ago} bar(s) ago: if a bar "
                     f"closes past the {'call' if tside == 'BULL' else 'put'} trigger "
                     f"with the ribbon, it becomes a setup.")
-        return f"{head} — no squeeze, TTM momentum {mom}: nothing building."
+        return 12, f"{head} — no squeeze, TTM momentum {mom}: nothing building."
     if st == "ON":
         note = f"squeeze ON ({dots} red dots): energy building"
     elif st == "FIRED":
@@ -1253,4 +1259,16 @@ def combo_ttm_line(row, mode: str) -> str:
     note += f", momentum {mom}" if mom else ""
     if fading and key in ("EXTENDED", "LATE") and with_us:
         note += " — take-profit zone"
-    return f"{head} — {note}."
+    rank = {"SETUP": 5, "CAUTION": 6, "LATE": 9, "EXTENDED": 10}.get(c["key"], 11)
+    return rank, f"{head} — {note}."
+
+
+def combo_ttm_line(row, mode: str) -> str:
+    return combo_ttm(row, mode)[1]
+
+
+def strength(row, mode: str) -> int:
+    """1 (strongest: all 4 agree) ... 13 (no read). See combo_ttm."""
+    if not state_of(row, mode):
+        return 13
+    return combo_ttm(row, mode)[0]
