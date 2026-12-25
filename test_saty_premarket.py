@@ -88,3 +88,60 @@ def test_poller_runs_it_once_per_slot(monkeypatch, tmp_path):
     assert calls[-1] == "auto 06:15 PT" and len(calls) == 2
     ro.saty_premarket_autostart(datetime(2026, 12, 26, 5, 20))          # Saturday
     assert len(calls) == 2
+
+
+def test_night_tab_gets_each_hour_once_and_pre_gets_the_plan(monkeypatch, tmp_path):
+    import saty_journal as sj
+
+    class WS:
+        def __init__(self):
+            self.rows = []
+
+        def append_rows(self, rows, value_input_option=None):
+            self.rows += rows
+
+        def freeze(self, rows=None):
+            pass
+
+    class Book:
+        def __init__(self):
+            self.tabs = {}
+
+        def worksheet(self, n):
+            if n not in self.tabs:
+                raise KeyError(n)
+            return self.tabs[n]
+
+        def add_worksheet(self, title, rows, cols):
+            self.tabs[title] = WS()
+            return self.tabs[title]
+
+    book = Book()
+    real = sj.Journal
+
+    def J(bot, log=print):
+        return real(bot, log=lambda *_: None, opener=lambda: book)
+    monkeypatch.setattr(sj, "Journal", J)
+    monkeypatch.setattr(pm, "night_samples", lambda *a: [])
+    monkeypatch.setattr(pm, "written_path", lambda day: tmp_path / "w.json")
+    sent = []
+    import saty_mail
+    monkeypatch.setattr(saty_mail, "send", lambda *a, **k: sent.append(a) or True)
+
+    r = pm.read(FakeMkt(), NOW, log=lambda *_: None)
+    assert pm.send(r, log=lambda *_: None)
+    night = book.tabs["NIGHT 2026-12"].rows
+    assert night[0] == sj.NIGHT_COLS
+    es = [x for x in night[1:] if x[3] == "/ES"]
+    assert [x[1] for x in es][:2] == ["16:00", "18:00"] and es[-1][1] == "07:00"
+    two = [x for x in es if x[1] == "02:00"][0]
+    assert abs(two[11] - (two[7] - 50.0)) < 1e-6          # SPX close = ES - basis
+    assert not sent                                       # no email by default
+    pre = book.tabs["PRE 2026-12"].rows
+    assert any(x[3] == "PLAN" and x[10].startswith("UP:") for x in pre)
+    n = len(night)
+    later = NOW.replace(hour=9, minute=15)                # the 6:15 PT run
+    r2 = pm.read(FakeMkt(), later, log=lambda *_: None)
+    pm.send(r2, log=lambda *_: None)
+    new = book.tabs["NIGHT 2026-12"].rows[n:]
+    assert new and all(x[1] == "08:00" for x in new)      # only the new hour

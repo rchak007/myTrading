@@ -32,10 +32,18 @@ bots do (our framing until the user decides).
 
 WHEN: the ops poller runs it twice each weekday, 05:15 and 06:15 PT (8:15
 and 9:15 ET, the second after the 8:30 ET news), and the `saty_premarket`
-verb runs it on demand. It emails the SATY list and writes rows to the
-journal's "PRE YYYY-MM" tab. Read-only: price history and quotes, no orders.
+verb runs it on demand. Read-only: price history and quotes, no orders.
 
-    .venv/bin/python saty_premarket.py            # run now, email + journal
+WHERE IT GOES (2026-12-24, user: "instead of email ... put it in the Saty
+bot journal ... create an extra tab"): SATY-BOT-JOURNAL, no email.
+    NIGHT YYYY-MM   one row per completed hour per source (/ES, SPY history,
+                    SPY 24H samples): OHLC in its own price and in SPX points.
+                    Each hour is written once (the 6:15 run adds the new ones).
+    PRE YYYY-MM     the read: where the pre-market sits, both sides of the plan.
+--email also mails the SATY list.
+
+    .venv/bin/python saty_premarket.py            # run now -> journal
+    .venv/bin/python saty_premarket.py --email    # ... and email it
     .venv/bin/python saty_premarket.py --print    # run now, print only
 """
 from __future__ import annotations
@@ -99,6 +107,23 @@ def night_samples(symbol: str, prev_day, day) -> list[dict]:
         return window(out, prev_day, day)
     except Exception:                                    # noqa: BLE001
         return []
+
+
+def hourly(bars: list[dict], now: datetime) -> list[dict]:
+    """Roll bars up into ET clock hours; only hours that have ENDED."""
+    out: dict = {}
+    for b in bars:
+        h = b["t"].replace(minute=0, second=0, microsecond=0)
+        if h + timedelta(hours=1) > now:
+            continue
+        o = out.get(h)
+        if o is None:
+            out[h] = {"t": h, "open": b.get("open", b["close"]), "high": b["high"],
+                      "low": b["low"], "close": b["close"], "n": 1}
+        else:
+            o.update(high=max(o["high"], b["high"]), low=min(o["low"], b["low"]),
+                     close=b["close"], n=o["n"] + 1)
+    return [out[k] for k in sorted(out)]
 
 
 def where(px: float, lv: dict) -> str:
@@ -208,6 +233,12 @@ def read(mkt=None, now: datetime | None = None, log=print) -> dict:
             return out
         out.update(px=px, src=from_, on_high=hi, on_low=lo, basis=basis, vix=vix,
                    es=ce, spy=cs, samples=cn, ok=True)
+        conv_es = (lambda x: x - basis) if basis is not None else None
+        conv_spy = (lambda x: x * ratio) if ratio else None
+        out["hours"] = ([("/ES", h, conv_es) for h in hourly(es, now)]
+                        + [("SPY history", h, conv_spy) for h in hourly(spy, now)]
+                        + [("SPY 24H samples", h, conv_spy) for h in samples
+                           if h["t"] + timedelta(hours=1) <= now])
         L.append("")
         L.append(f"PRE-MARKET (from {from_}): SPX ≈ {_f(px)}, {where(px, lv)}. "
                  f"Overnight high {_f(hi)} (supply), low {_f(lo)} (demand).")
@@ -219,22 +250,54 @@ def read(mkt=None, now: datetime | None = None, log=print) -> dict:
     return out
 
 
-def send(r: dict, log=print) -> bool:
-    """Email the SATY list and write the journal's PRE tab."""
+def written_path(day) -> Path:
+    import saty_bot as sb
+    return sb.STATE_BASE / "saty-pre" / f"night-written-{day.isoformat()}.json"
+
+
+def night_rows(r: dict, done: set) -> list[list]:
+    """NIGHT rows for hours not written yet (keys added to `done`)."""
+    rows = []
+    for src, h, conv in r.get("hours") or []:
+        key = f"{src}|{h['t'].isoformat()}"
+        if key in done:
+            continue
+        done.add(key)
+        c = conv or (lambda x: "")
+        rnd = lambda x: round(x, 2) if isinstance(x, float) else x
+        rows.append([h["t"].date().isoformat(), h["t"].strftime("%H:00"),
+                     h["t"].astimezone(PT).strftime("%H:00"), src,
+                     rnd(h["open"]), rnd(h["high"]), rnd(h["low"]), rnd(h["close"]),
+                     rnd(c(h["open"])), rnd(c(h["high"])), rnd(c(h["low"])),
+                     rnd(c(h["close"])), h.get("n", "")])
+    return rows
+
+
+def send(r: dict, log=print, email: bool = False) -> bool:
+    """Write the journal's NIGHT and PRE tabs (and email, if asked)."""
+    import json
     now = r["at"]
     pt = now.astimezone(PT)
-    body = "\n".join(r["lines"])
     ok = False
-    try:
-        import saty_mail
-        ok = saty_mail.send(f"[SATY PRE-MARKET] {pt:%a %b %d} {pt:%I:%M %p} PT", body,
-                            log=log)
-    except Exception as e:                               # noqa: BLE001
-        log(f"premarket email failed: {type(e).__name__}: {e}")
+    if email:
+        try:
+            import saty_mail
+            ok = saty_mail.send(f"[SATY PRE-MARKET] {pt:%a %b %d} {pt:%I:%M %p} PT",
+                                "\n".join(r["lines"]), log=log)
+        except Exception as e:                           # noqa: BLE001
+            log(f"premarket email failed: {type(e).__name__}: {e}")
     try:
         import saty_journal
         j = saty_journal.Journal("PRE", log=log)
         if j.on:
+            wp = written_path(now.date())
+            try:
+                done = set(json.loads(wp.read_text()))
+            except (OSError, ValueError):
+                done = set()
+            rows = night_rows(r, done)
+            for row in rows:
+                j.row(f"NIGHT {now:%Y-%m}", row)
             if r.get("ok"):
                 j.add(now, "PRE-MARKET", spx=r["px"],
                       detail=(f"from {r['src']}; overnight high {_f(r['on_high'])}, "
@@ -247,6 +310,12 @@ def send(r: dict, log=print) -> bool:
                     j.add(now, "PLAN" if "UP:" in line or "DOWN:" in line else "NOTE",
                           detail=line.strip())
             j.flush()
+            if not j.pending.get(f"NIGHT {now:%Y-%m}"):      # written: remember
+                wp.parent.mkdir(parents=True, exist_ok=True)
+                wp.write_text(json.dumps(sorted(done)))
+            ok = True
+        else:
+            log("journal is off (no saty_journal_id yet): nothing written")
     except Exception as e:                               # noqa: BLE001
         log(f"premarket journal failed: {type(e).__name__}: {e}")
     return ok
@@ -257,7 +326,7 @@ def main(argv=None) -> int:
     r = read()
     print("\n".join(r["lines"]))
     if "--print" not in argv:
-        send(r)
+        send(r, email="--email" in argv)
     return 0 if r.get("ok") else 1
 
 

@@ -1175,8 +1175,8 @@ def _saty_premarket_launch(tag: str):
     sp.Popen([str(py), str(script)], cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh,
              stderr=sp.STDOUT, start_new_session=True)
     audit(event="saty_premarket", tag=tag)
-    return 0, ("Pre-market read started: the email ([SATY PRE-MARKET]) arrives in "
-               "about a minute, and rows go to the journal's PRE tab. "
+    return 0, ("Pre-market read started: in about a minute SATY-BOT-JOURNAL gets "
+               "the night's hourly bars (NIGHT tab) and the read + plan (PRE tab). "
                "Log: tail_log satypre")
 
 
@@ -2056,7 +2056,7 @@ VERB_DOCS = [
     ("orders_doc", "—", "orders_doc", "Rebuild the howOrdersWork tab in the ORDERS book — every column, both trigger kinds, all four Qty forms, chaining and the status vocabulary."),
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
-    ("saty_premarket", "—", "saty_premarket", "The overnight / pre-market read now (saty_premarket.py; it also runs by itself weekdays at 5:15 and 6:15 AM PT). Reads /ES futures bars (live all night), SPY history bars and the SPY 24H samples, says how far each one reaches, converts the overnight high / low to SPX, places the pre-market on today's ATR levels and writes Saty's two-sided plan (log only). Emails the SATY list and writes the journal's PRE tab. Read-only, no orders."),
+    ("saty_premarket", "—", "saty_premarket", "The overnight / pre-market read now (saty_premarket.py; it also runs by itself weekdays at 5:15 and 6:15 AM PT). Reads /ES futures bars (live all night), SPY history bars and the SPY 24H samples, says how far each one reaches, converts the overnight high / low to SPX, places the pre-market on today's ATR levels and writes Saty's two-sided plan (log only). Writes SATY-BOT-JOURNAL: NIGHT YYYY-MM (one row per hour per source, OHLC in its own price and SPX points; each hour once) and PRE YYYY-MM (the read and plan). No email. Read-only, no orders."),
     ("saty_journal_id", "the SATY-BOT-JOURNAL link (or its ID)", "saty_journal_id  https://docs.google.com/spreadsheets/d/<ID>/edit", "Where the SATY bots write their day for later study (saty_journal.py): one tab per bot per month (10m / 3m / TW / WR / LIVE YYYY-MM) plus DAYS YYYY-MM. Key events only: each emailed step, a checkpoint every 30 min, each ATR level the day reaches, every trade, a day summary. Saves the ID only on Pi 1 (public repo) and checks the bots can open the sheet. Writes nothing to the sheet itself."),
     ("saty_status", "blank, 10, 3, tw or wr", "saty_status", "SPX 0DTE paper bots (10-min, 3-min, tw = Time Warp 3m/10m, wr = Wave Rider; add 10, 3, tw or wr for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
