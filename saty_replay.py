@@ -209,7 +209,7 @@ def replay(day: date, bar_min: int, atr: float | None, prev_close: float | None,
         for px in path:
             q.spx = px
             eng.on_tick(now, px, q if eng.s["phase"] in ("IN_TRADE", "ARMED")
-                        or now.time() >= dtime(15, 55) else None)
+                        or now.time() >= eng.flat_at() else None)
             if eng.s["closed"]:
                 break
         if eng.s["closed"]:

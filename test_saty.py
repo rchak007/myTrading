@@ -1123,3 +1123,52 @@ def test_only_the_time_warp_bot_runs_latest_rules(tmp_path=None):
         assert not eng.latest
     finally:
         sb.configure(10)
+
+
+# ── early-close days (2026-12-24: 1 PM close, the bot planned a 3:55 flat) ──
+def test_early_close_moves_every_cutoff_to_the_real_close():
+    e, opt = _in_call_trade()
+    e.s["close_at"] = "13:00"
+    assert e.flat_at().strftime("%H:%M") == "12:55"
+    assert e.cut(se.LAST_NEW_ENTRY).strftime("%H:%M") == "12:00"
+    opt.mid = 18.0
+    e.on_tick(at(12, 54, 50), 7340.0, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    e.on_tick(at(12, 55, 5), 7340.0, opt)                 # flat at 12:55, not 3:55
+    tr = e.s["trades"][-1]
+    assert tr["exit"] is not None and e.s["phase"] != "IN_TRADE"
+    flat = [x for x in e.s["steps"] if x["n"] == 20][-1]["text"]
+    assert flat.startswith("12:55 PM - flat") and "EARLY CLOSE" in flat
+    e.on_tick(at(13, 0, 5), 7340.0, opt)
+    assert e.s["closed"]
+
+
+def test_a_normal_close_changes_nothing():
+    e = fresh()
+    assert e.flat_at() == se.FLAT_AT
+    e.s["close_at"] = "16:00"
+    assert e.flat_at() == se.FLAT_AT and e.cut(se.LAST_NEW_ENTRY) == se.LAST_NEW_ENTRY
+    e.s["close_at"] = "garbage"
+    assert e.flat_at() == se.FLAT_AT
+
+
+def test_bot_reads_the_close_from_schwab_then_the_list():
+    import saty_bot as sb
+    from datetime import date
+    body = {"equity": {"EQ": {"date": "2026-12-24", "isOpen": True, "sessionHours": {
+        "preMarket": [{"start": "2026-12-24T07:00:00-05:00", "end": "2026-12-24T09:30:00-05:00"}],
+        "regularMarket": [{"start": "2026-12-24T09:30:00-05:00",
+                           "end": "2026-12-24T13:00:00-05:00"}]}}}}
+    assert sb.session_close(body, date(2026, 12, 24)) == ("13:00", "Schwab market hours")
+    assert sb.session_close({"equity": {"EQ": {"isOpen": False}}}, date(2026, 12, 25))[0] is None
+
+    class M:
+        def __init__(self, r):
+            self.r = r
+
+        def close_at(self, day):
+            return self.r
+    assert sb.todays_close(M(("13:00", "Schwab market hours")), date(2026, 12, 24))[0] == "13:00"
+    c, why = sb.todays_close(M((None, "timeout")), date(2026, 12, 24))
+    assert c == "13:00" and "built-in" in why
+    assert sb.todays_close(M((None, "timeout")), date(2026, 12, 28))[0] == "16:00"

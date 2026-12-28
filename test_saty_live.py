@@ -419,3 +419,28 @@ if __name__ == "__main__":
                 print(f"FAIL  {name}: {type(e).__name__}: {e!r}")
     print(f"\n{fails} failure(s)")
     sys.exit(1 if fails else 0)
+
+
+def test_last_call_near_an_early_close_says_sell_by_hand_once():
+    live, b, e, *_ = setup()
+    e.s["close_at"] = "13:00"
+    e.enter("CALL")
+    live.sync(NOW.replace(hour=12, minute=30), e)
+    live.sync(NOW.replace(hour=12, minute=30), e)          # 2 held
+    live.sync(NOW.replace(hour=12, minute=56), e)
+    assert not [s for s in e.s["steps"] if "SELL BY HAND NOW" in s]
+    live.sync(NOW.replace(hour=12, minute=57), e)
+    live.sync(NOW.replace(hour=12, minute=58), e)
+    shout = [s for s in e.s["steps"] if "SELL BY HAND NOW" in s]
+    assert len(shout) == 1 and "13:00 ET" in shout[0] and "still holding 2" in shout[0]
+
+
+def test_last_call_also_when_halted():
+    live, b, e, *_ = _bought(1)
+    b.mode = "reject"
+    e.exit()
+    for _ in range(L.MAX_SELL_TRIES + 1):
+        live.sync(NOW, e)
+    assert live.st["halted"]
+    live.sync(NOW.replace(hour=15, minute=58), e)          # normal day, 4 PM close
+    assert [s for s in e.s["steps"] if "SELL BY HAND NOW" in s]

@@ -48,6 +48,11 @@ SAFETY
     Schwab would refuse. Two reads on separate ticks must agree first, since
     a positions read can lag a fresh fill; a failed read changes nothing.
     A refused sell counts toward MAX_SELL_TRIES, so it can't loop all day.
+  - EARLY CLOSES (2026-12-24: a 1 PM day; the bot still planned a 3:55
+    flat, the last contract was exercised into 100 SPY). The engine now
+    flattens 5 minutes before the day's REAL close (Schwab market hours).
+    Belt: LAST_CALL_MIN minutes before that close, still holding anything
+    (halted or not) → one "SELL BY HAND NOW" line in the email.
   - saty_live_flat (ops verb): "I closed it myself". Drops live-flat.json;
     the running bot closes today's open live trade on its next tick.
 """
@@ -65,6 +70,7 @@ MAX_LIVE_TRADES = 2
 MAX_LIVE_LOSSES = 2
 ORDER_WAIT_S = 45            # a limit still working after this is cancelled
 MAX_SELL_TRIES = 6           # re-sent sells before halting "sell by hand"
+LAST_CALL_MIN = 3            # still holding this close to the close -> shout
 
 DONE = {"FILLED"}
 DEAD = {"CANCELED", "CANCELLED", "REJECTED", "EXPIRED", "REPLACED"}
@@ -276,6 +282,7 @@ class Live:
         try:
             self._load(now.date().isoformat())
             self._apply_flat(now, eng)
+            self._last_call(now, eng)
             if self.st.get("halted"):
                 return
             if self.st["open"] is not None:
@@ -284,6 +291,28 @@ class Live:
                 self._maybe_enter(now, eng)
         except Exception as e:                           # noqa: BLE001
             self.log(f"LIVE: sync failed: {type(e).__name__}: {e}")
+
+    def _last_call(self, now, eng):
+        """Minutes before the real close and still holding: say so, once."""
+        if self.st.get("open") is None or self.st.get("last_call"):
+            return
+        lt = self.st["trades"][self.st["open"]]
+        if lt.get("held", 0) <= 0:
+            return
+        c = (getattr(eng, "s", {}) or {}).get("close_at") or "16:00"
+        try:
+            h, m = (int(x) for x in str(c).split(":")[:2])
+        except ValueError:
+            h, m = 16, 0
+        mins = h * 60 + m - (now.hour * 60 + now.minute)
+        if mins > LAST_CALL_MIN:
+            return
+        self.st["last_call"] = now.isoformat(timespec="seconds")
+        self._save()
+        self._say(eng, now, f"🚨 SELL BY HAND NOW: still holding {lt['held']} "
+                  f"{lt['symbol']} with the market closing at {c} ET. An in-the-"
+                  f"money SPY option left open is EXERCISED into 100 shares per "
+                  f"contract (a put: short 100). Account ...{ACCT}.")
 
     def _maybe_enter(self, now, eng):
         s = eng.s

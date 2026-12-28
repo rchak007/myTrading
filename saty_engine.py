@@ -89,6 +89,13 @@ FIRST_TRIGGER_CLOSE = dtime(9, 40)
 LAST_NEW_ENTRY = dtime(15, 0)   # after 3 PM only ~2 in 10 finish (p. 19)
 FLAT_AT = dtime(15, 55)
 SESSION_END = dtime(16, 0)
+# Early-close days (Christmas Eve, the day after Thanksgiving: 1:00 PM ET).
+# s["close_at"] = "HH:MM" ET, the real close the bot read from Schwab that
+# morning. Every cut-off above keeps its distance from the close: on a 1 PM
+# day no new entries after 12:00, flat at 12:55, the day ends at 1:00
+# (2026-12-24: the bot flattened at 3:55 on a 1 PM day; the contract that
+# was still open expired in the money and was exercised into 100 SPY).
+NORMAL_CLOSE = dtime(16, 0)
 TIME_STOP_MIN = 60          # not working in 60 minutes -> out
 # Playbook p. 42/47: 2 trades or 2 losses ends the day. OFF while paper
 # trading (user, 2026-12-14: "remove the 2 loss stop trading rule") so the
@@ -137,6 +144,12 @@ LATEST_TRIM = "half"
 
 def _t(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
+
+
+def _clock(t: dtime) -> str:
+    """dtime(12, 55) -> '12:55 PM'."""
+    h = t.hour % 12 or 12
+    return f"{h}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
 
 
 def _m(x) -> str:
@@ -239,6 +252,25 @@ class Engine:
             rec["title"] = title
         self.s["steps"].append(rec)
 
+    def cut(self, t: dtime) -> dtime:
+        """A 4 PM-day cut-off moved to the same distance before today's
+        real close (s["close_at"]). A normal day: unchanged."""
+        c = self.s.get("close_at")
+        if not c:
+            return t
+        try:
+            h, m = (int(x) for x in str(c).split(":")[:2])
+        except ValueError:
+            return t
+        early = (NORMAL_CLOSE.hour * 60 + NORMAL_CLOSE.minute) - (h * 60 + m)
+        if early <= 0:
+            return t
+        mins = max(t.hour * 60 + t.minute - early, 0)
+        return dtime(mins // 60, mins % 60)
+
+    def flat_at(self) -> dtime:
+        return self.cut(FLAT_AT)
+
     def lv(self, name: str, side: str) -> float:
         up, down = self.s["levels"][name]
         return up if side == "CALL" else down
@@ -327,16 +359,18 @@ class Engine:
         elif s["phase"] == "ARMED" and quote is not None and spx is not None:
             self._armed_tick(now, spx, quote)
 
-        if t >= FLAT_AT and not s["flat_done"]:
+        if t >= self.flat_at() and not s["flat_done"]:
             s["flat_done"] = True
+            fl = _clock(self.flat_at())
+            early = " (EARLY CLOSE day)" if self.flat_at() != FLAT_AT else ""
             if s["phase"] == "IN_TRADE" and quote is not None:
-                self._exit(now, quote, 20, "3:55 PM - flat, every single day.")
+                self._exit(now, quote, 20, f"{fl} - flat, every single day{early}.")
             else:
-                self.step(20, now, "3:55 PM - flat. No open paper position.")
+                self.step(20, now, f"{fl} - flat{early}. No open paper position.")
             if s["phase"] != "CLOSED":
                 s["phase"] = "NO_MORE"
 
-        if t >= SESSION_END and not s["closed"]:
+        if t >= self.cut(SESSION_END) and not s["closed"]:
             self.close_day(now)
 
     def _remember_bar(self, bar: dict):
@@ -524,9 +558,10 @@ class Engine:
             self._no_more(now, f"{len(s['trades'])} trade(s), "
                           f"{self.losses()} loss(es): done for the day (step 22 rule).")
             return
-        if close_t >= LAST_NEW_ENTRY and s["phase"] in ("WAIT", "ARMED"):
-            self._no_more(now, "3:00 PM - no new entries after this "
-                          "(only ~2 in 10 Golden Gates finish after 3 PM).")
+        if close_t >= self.cut(LAST_NEW_ENTRY) and s["phase"] in ("WAIT", "ARMED"):
+            self._no_more(now, f"{_clock(self.cut(LAST_NEW_ENTRY))} - no new entries "
+                          "after this (only ~2 in 10 Golden Gates finish in the "
+                          "last hour).")
             return
 
         if s["phase"] == "ARMED":
@@ -681,7 +716,7 @@ class Engine:
         s = self.s
         side, ema8 = s["side"], s.get("armed_ema8")
         t = now.time()
-        if ema8 is None or t < FIRST_ENTRY or t >= LAST_NEW_ENTRY:
+        if ema8 is None or t < FIRST_ENTRY or t >= self.cut(LAST_NEW_ENTRY):
             return
         tol = PULLBACK_TOL_ATR * s["atr"]
         touched = (spx <= ema8 + tol) if side == "CALL" else (spx >= ema8 - tol)
@@ -793,7 +828,7 @@ class Engine:
         Same strike/size/fill/exit rules as a signal trade; flagged MANUAL."""
         s = self.s
         side = side.upper()
-        if s["closed"] or now.time() >= dtime(15, 50):
+        if s["closed"] or now.time() >= self.cut(dtime(15, 50)):
             self.step(11, now, "MANUAL paper entry refused: too close to the "
                       "3:55 flat (or the session is over).", title="Manual entry")
             return False

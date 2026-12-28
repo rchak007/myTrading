@@ -176,6 +176,10 @@ def rollup(bars: list[dict], minutes: int, now: datetime | None = None) -> list[
     return out
 BAR_SETTLE_S = 20
 OPEN, CLOSE = dtime(9, 30), dtime(16, 0)
+# NYSE early closes (1:00 PM ET), only the fallback when Schwab's market-
+# hours read fails. Schwab's answer comes first every day.
+EARLY_CLOSES = {"2026-11-27", "2026-12-24", "2027-11-26",
+                "2028-07-03", "2028-11-24"}
 NO_SESSION_BY = dtime(10, 30)  # bars come back, none for today by then -> holiday
 HOLIDAY_TEXT = "No SPX session today (holiday or data outage). Done."
 
@@ -239,6 +243,20 @@ class Market:
         except Exception as e:                           # noqa: BLE001
             log(f"price_history {symbol} failed: {type(e).__name__}: {e}")
             return []
+
+    def close_at(self, day: date) -> tuple[str | None, str]:
+        """Today's real regular-session close, "HH:MM" ET, from Schwab's
+        market hours (equity). (None, why) when it can't be read."""
+        try:
+            fn = next((getattr(self.raw, n) for n in ("market_hours", "get_market_hours")
+                       if callable(getattr(self.raw, n, None))), None)
+            if fn is None:
+                return None, "no market-hours call on the Schwab client"
+            r = fn(["equity"], date=day.isoformat())
+            body = r.json() if hasattr(r, "json") else r
+            return session_close(body, day)
+        except Exception as e:                           # noqa: BLE001
+            return None, f"market hours failed: {type(e).__name__}: {e}"
 
     def last(self, symbol: str) -> float | None:
         from schwab_quotes import fetch_quotes, extract_price
@@ -904,6 +922,50 @@ def open_journal(preview: bool):
         return None
 
 
+def session_close(body, day: date) -> tuple[str | None, str]:
+    """Schwab /markets reply -> ("HH:MM" ET of the regular close, source).
+    The reply nests {"equity": {"EQ": {"sessionHours": {"regularMarket":
+    [{"start": ..., "end": "2026-12-24T13:00:00-05:00"}]}}}}; walked
+    generically so a renamed product key still works."""
+    ends = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k == "regularMarket" and isinstance(v, list):
+                    for seg in v:
+                        if isinstance(seg, dict) and seg.get("end"):
+                            ends.append(seg["end"])
+                else:
+                    walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(body)
+    best = None
+    for e in ends:
+        try:
+            t = datetime.fromisoformat(str(e)).astimezone(ET)
+        except ValueError:
+            continue
+        if t.date() == day and (best is None or t > best):
+            best = t
+    if best is None:
+        return None, "Schwab market hours had no regular session for today"
+    return best.strftime("%H:%M"), "Schwab market hours"
+
+
+def todays_close(mkt, day: date) -> tuple[str, str]:
+    """The close the bot plans around today: Schwab first, then the built-in
+    early-close list, else 16:00."""
+    c, why = mkt.close_at(day)
+    if c:
+        return c, why
+    if day.isoformat() in EARLY_CLOSES:
+        return "13:00", f"built-in early-close list ({why})"
+    return "16:00", f"normal close assumed ({why})"
+
+
 def run(preview: bool = False) -> int:
     day = now_et().date()
     if day.weekday() >= 5:
@@ -932,6 +994,17 @@ def run(preview: bool = False) -> int:
         flush_mail(eng, meta, preview)
         if journal:
             journal.tick(now_et(), eng, meta)
+        save(day, eng, meta)
+
+    if not eng.s.get("close_at"):
+        c, why = todays_close(mkt, day)
+        eng.s["close_at"] = c
+        log(f"today's close {c} ET ({why})")
+        if c != "16:00":
+            eng.step(1, now_et(), f"⚠️ EARLY CLOSE today: the market closes at "
+                     f"{c} ET ({why}). No new entries after "
+                     f"{eng.cut(dtime(15, 0)):%H:%M}, flat at {eng.flat_at():%H:%M} ET.",
+                     title="Early close")
         save(day, eng, meta)
 
     def quote(side, strike):
@@ -1046,7 +1119,7 @@ def run(preview: bool = False) -> int:
             log(f"manual paper entry requested: {req} {why}")
             eng.manual_entry(now, req, spx, quote, why)
         eng.on_tick(now, spx, quote if eng.s["phase"] in ("IN_TRADE", "ARMED")
-                    or now.time() >= dtime(15, 55) else None)
+                    or now.time() >= eng.flat_at() else None)
         if live is not None:
             live.sync(now, eng, spx)
         save(day, eng, meta)
