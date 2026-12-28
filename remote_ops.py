@@ -1165,7 +1165,12 @@ SATY_PRE_DIR = STATE_DIR / "saty-pre"
 
 
 def _saty_premarket_launch(tag: str):
-    """Run saty_premarket.py detached (it emails and writes the journal)."""
+    """Run saty_premarket.py detached (it writes the journal)."""
+    import shutil
+    import subprocess as sp      # 2026-12-28: missing, so every run died here
+    for tool in ("setsid", "timeout"):
+        if not shutil.which(tool):
+            return 1, f"{tool} is not installed"
     py, script = REPO / ".venv" / "bin" / "python", REPO / "saty_premarket.py"
     if not script.exists():
         return 1, "saty_premarket.py is not in the repo yet - git_pull first"

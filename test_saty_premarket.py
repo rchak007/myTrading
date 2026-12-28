@@ -145,3 +145,24 @@ def test_night_tab_gets_each_hour_once_and_pre_gets_the_plan(monkeypatch, tmp_pa
     pm.send(r2, log=lambda *_: None)
     new = book.tabs["NIGHT 2026-12"].rows[n:]
     assert new and all(x[1] == "08:00" for x in new)      # only the new hour
+
+
+def test_the_real_launcher_starts_the_script_detached(monkeypatch, tmp_path):
+    """The launcher itself, not a stand-in (2026-12-28: NameError 'sp' in it
+    meant no run ever started, and the poller swallowed the error)."""
+    import subprocess
+    import remote_ops as ro
+    seen = []
+
+    class P:
+        def __init__(self, argv, **kw):
+            seen.append((argv, kw))
+    monkeypatch.setattr(subprocess, "Popen", P)
+    monkeypatch.setattr(ro, "SATY_PRE_DIR", tmp_path)
+    monkeypatch.setattr(ro, "audit", lambda **k: None)
+    code, msg = ro._saty_premarket_launch("test")
+    assert code == 0 and "started" in msg
+    argv, kw = seen[0]
+    assert argv[:4] == ["setsid", "--fork", "timeout", "900"] and argv[-2] == "-u"
+    assert argv[-1].endswith("saty_premarket.py") and kw["start_new_session"]
+    assert "=== test ===" in (tmp_path / "premarket.log").read_text()
