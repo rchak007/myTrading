@@ -182,19 +182,24 @@ def read(mkt=None, now: datetime | None = None, log=print) -> dict:
     day = now.date()
     out = {"at": now, "lines": [], "ok": False}
     try:
+        log("step: Schwab client")
         mkt = mkt or sb.Market()
+        log("step: daily map (SPX, VIX)")
         lv, vix, last_day = sb.build_map(mkt, day)
         if not lv:
             out["lines"].append("Could not build today's map (no SPX daily bars).")
             return out
         prev = last_day
         spx_close = lv["prev_close"]
+        log("step: /ES 5-min bars")
         es_all = mkt.candles(ES, minutes=5, days=5, ext=True)
         es = window(es_all, prev, day)
         basis = es_basis(es_all, spx_close, prev)
+        log("step: SPY 1-min bars")
         spy = window(mkt.candles("SPY", minutes=1, days=5, ext=True), prev, day)
         spy_d = [b for b in mkt.candles("SPY", minutes=None, days=0) if b["t"].date() <= prev]
         ratio = (spx_close / spy_d[-1]["close"]) if spy_d else None
+        log("step: SPY 24H samples")
         samples = night_samples("SPY", prev, day)
         ce, cs, cn = coverage(es, now, 5), coverage(spy, now, 1), coverage(samples, now, 60)
         L = out["lines"]
@@ -322,11 +327,22 @@ def send(r: dict, log=print, email: bool = False) -> bool:
 
 
 def main(argv=None) -> int:
+    import faulthandler
+    import signal
+    faulthandler.enable()                       # a crash prints its traceback
+    try:                                        # a timeout kill prints where it hung
+        faulthandler.register(signal.SIGTERM, all_threads=True, chain=True)
+    except (AttributeError, ValueError):
+        pass
     argv = argv or sys.argv[1:]
-    r = read()
+    print(f"started {datetime.now(PT):%Y-%m-%d %H:%M:%S} PT", flush=True)
+    r = read(log=lambda m: print(m, flush=True))
     print("\n".join(r["lines"]))
     if "--print" not in argv:
-        send(r, email="--email" in argv)
+        print("step: writing SATY-BOT-JOURNAL (NIGHT + PRE)", flush=True)
+        wrote = send(r, email="--email" in argv)
+        print(f"journal written: {wrote}", flush=True)
+    print(f"finished {datetime.now(PT):%H:%M:%S} PT", flush=True)
     return 0 if r.get("ok") else 1
 
 

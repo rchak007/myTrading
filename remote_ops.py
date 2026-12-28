@@ -1172,7 +1172,11 @@ def _saty_premarket_launch(tag: str):
     SATY_PRE_DIR.mkdir(parents=True, exist_ok=True)
     fh = (SATY_PRE_DIR / "premarket.log").open("a", buffering=1)
     fh.write(f"\n=== {tag} ===\n")
-    sp.Popen([str(py), str(script)], cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh,
+    # -u: unbuffered, so the log shows how far it got even if it never ends
+    # (2026-12-25 and 12-28: four runs, four empty logs). timeout: a hung
+    # run is stopped after 15 min, and its SIGTERM handler prints where.
+    sp.Popen(["setsid", "--fork", "timeout", "900", str(py), "-u", str(script)],
+             cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh,
              stderr=sp.STDOUT, start_new_session=True)
     audit(event="saty_premarket", tag=tag)
     return 0, ("Pre-market read started: in about a minute SATY-BOT-JOURNAL gets "
