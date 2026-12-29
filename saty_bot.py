@@ -494,6 +494,21 @@ TITLE_RULES = {
     "Context": "Log only, never blocks: overnight / pre-market high-low, prior day high-low, VIX",
     "Context at entry": "Log only: VWAP, 3-min PO, nearest resistance / support, VIX vs its open",
     "Swing": "Log only: swing highs / lows after entry",
+    "Prep": "3m+Prep only: pre-market bias (SPY 10-min ribbon) + VIX pivot (Saty V19). "
+            "CALL needs VIX below the pivot, PUT above; against the bias → sell all at 50%",
+}
+# THIRDS exits (user 2026-12-28): the 10m, 3m and 3m+Prep bots. Time Warp keeps
+# the rules above.
+THIRDS_RULES = {
+    10: "SPY buyers vs sellers - logged only. TTM Squeeze on our side → 6 contracts (never blocks)",
+    14: "3 contracts; 6 if the TTM Squeeze is on our side. Half size → 2",
+    16: "The only stop: a {bar} close through the 48 EMA (dynamic, it moves with the EMA)",
+    17: "Sell 1 at 50%, 1 at 61.8%; the last one is the runner",
+    18: "Runner: sold at ±1 ATR, or the 48 EMA close stop",
+}
+THIRDS_TITLE_RULES = {
+    "LIVE SPY": "REAL order (saty_live.py): 3 SPY 0DTE contracts, same side as the paper trade; 1 out at 50%, 1 at 61.8%, the runner on its exit",
+    "TTM Squeeze": "Squeeze on our side at the trigger → 6 contracts instead of 3",
 }
 
 GREEN, RED, AMBER, BLUE, GREY = "#1e8e3e", "#d93025", "#e37400", "#1a73e8", "#5f6368"
@@ -709,7 +724,12 @@ def render_html(state: dict) -> str:
         f'<th style="{th}">What happened</th><th style="{th}">Result</th></tr>')
     for s in steps:
         title = s.get("title") or STEP_TITLES.get(s["n"], "")
-        rule = TITLE_RULES.get(s.get("title") or "", STEP_RULES.get(s["n"], ""))
+        if state.get("exits") == "thirds" and not WARP_MIN:
+            rule = (THIRDS_TITLE_RULES.get(s.get("title") or "")
+                    or TITLE_RULES.get(s.get("title") or "")
+                    or THIRDS_RULES.get(s["n"]) or STEP_RULES.get(s["n"], ""))
+        else:
+            rule = TITLE_RULES.get(s.get("title") or "", STEP_RULES.get(s["n"], ""))
         rule = rule.replace("{bar}", bar_label())
         if WARP_MIN and s["n"] in (6, 7, 11, 16, 18):
             rule += f" - EMAs from {WARP_MIN}-min bars (Time Warp)"
