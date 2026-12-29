@@ -310,15 +310,19 @@ def send(r: dict, log=print, email: bool = False) -> bool:
                               f"({r['es'].get('lag_min', '—')} min behind), SPY "
                               f"{r['spy'].get('n', 0)} bars, SPY 24H "
                               f"{r['samples'].get('n', 0)} hours"))
-            for line in r["lines"]:
+            else:                       # 2026-12-28: a failed read wrote nothing at all
+                for line in r["lines"] or ["Pre-market read failed (no detail)"]:
+                    j.add(now, "ERROR", detail=line.strip())
+            for line in r["lines"] if r.get("ok") else []:
                 if line.strip().startswith(("PRE-MARKET", "UP:", "DOWN:", "No ")):
                     j.add(now, "PLAN" if "UP:" in line or "DOWN:" in line else "NOTE",
                           detail=line.strip())
-            j.flush()
+            n = j.flush()
             if not j.pending.get(f"NIGHT {now:%Y-%m}"):      # written: remember
                 wp.parent.mkdir(parents=True, exist_ok=True)
                 wp.write_text(json.dumps(sorted(done)))
-            ok = True
+            ok = n > 0                       # True only when rows really landed
+            log(f"journal: {n} rows written")
         else:
             log("journal is off (no saty_journal_id yet): nothing written")
     except Exception as e:                               # noqa: BLE001

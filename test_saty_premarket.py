@@ -166,3 +166,38 @@ def test_the_real_launcher_starts_the_script_detached(monkeypatch, tmp_path):
     assert argv[:4] == ["setsid", "--fork", "timeout", "900"] and argv[-2] == "-u"
     assert argv[-1].endswith("saty_premarket.py") and kw["start_new_session"]
     assert "=== test ===" in (tmp_path / "premarket.log").read_text()
+
+
+def test_a_failed_read_leaves_an_error_row_in_pre(monkeypatch, tmp_path):
+    """2026-12-28: Schwab's token had expired; the run said 'journal written:
+    True' but wrote nothing (the failure line matched no filter)."""
+    import saty_journal as sj
+    rows = {}
+
+    class WS:
+        def __init__(self, t):
+            self.t = t
+
+        def append_rows(self, r, value_input_option=None):
+            rows.setdefault(self.t, []).extend(r)
+
+        def freeze(self, rows=None):
+            pass
+
+    class Book:
+        def worksheet(self, n):
+            raise KeyError(n)
+
+        def add_worksheet(self, title, rows, cols):
+            return WS(title)
+
+    real = sj.Journal
+    monkeypatch.setattr(sj, "Journal", lambda bot, log=print: real(
+        bot, log=lambda *_: None, opener=Book))
+    monkeypatch.setattr(pm, "written_path", lambda day: tmp_path / "w.json")
+    r = {"at": NOW, "ok": False,
+         "lines": ["Pre-market read failed: EOFError: refresh token expired"]}
+    assert pm.send(r, log=lambda *_: None)
+    pre = rows["PRE 2026-12"]
+    assert any(x[3] == "ERROR" and "refresh token" in x[10] for x in pre)
+    assert "NIGHT 2026-12" not in rows
