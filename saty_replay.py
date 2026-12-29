@@ -158,6 +158,7 @@ def replay(day: date, bar_min: int, atr: float | None, prev_close: float | None,
     sb.STATE_DIR = out_dir                 # bars csv goes here, not the live folder
     eng = Engine()
     eng.s["bar_min"] = bar_min
+    eng.s["exits"] = "thirds"              # same exits as the 10m / 3m bots (2026-12-28)
     try:
         import saty_news
         news, note = saty_news.news_today(day, log=lambda *_: None)

@@ -1271,3 +1271,80 @@ def test_the_3min_subject_says_live_only_while_armed(monkeypatch, tmp_path):
     finally:
         b.configure(10)
     assert b.bot_name() == "10 MIN"
+
+
+# ── THIRDS exits: 10m, 3m (live) and 3m+Prep (2026-12-28) ──────────────
+HALF_UP = LV["levels"]["half"][0]
+
+
+def _thirds_trade(opt, squeeze=False):
+    e = fresh()
+    e.s["exits"] = "thirds"
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7340, 7312, 7338), rib(7338, ema8=7334),
+             None, opt)
+    e.on_tick(at(9, 53), 7334.0, opt)
+    return e
+
+
+def test_thirds_buys_3_sells_1_at_50_1_at_618_and_the_runner_at_1_atr():
+    opt = FakeOption(15.0)
+    e = _thirds_trade(opt)
+    t = e.s["trades"][0]
+    assert t["contracts"] == 3 and t["plan"] == [["half", 1], ["mid", 1]]
+    assert t["bar_stop"] is None                       # no prev-close stop
+    opt.mid = 22.0
+    e.on_tick(at(10, 5), HALF_UP + 0.5, opt)            # 50%: 1 sold
+    assert t["trim_n"] == 1 and t["sales"][0]["px"] == 22.0 and t["stop_opt"] == 0.0
+    opt.mid = 30.0
+    e.on_tick(at(10, 20), MID + 0.5, opt)               # 61.8%: the 2nd
+    assert t["trim_n"] == 2 and [x["lvl"] for x in t["sales"]] == ["half", "mid"]
+    assert e.s["phase"] == "IN_TRADE"
+    opt.mid = 12.0                                      # no option trail: still in
+    e.on_tick(at(10, 30), MID - 30, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    opt.mid = 45.0
+    e.on_tick(at(11, 0), FULL + 0.5, opt)               # +1 ATR: the runner
+    assert t["exit"] == 45.0 and e.s["phase"] == "WAIT"
+    assert t["pnl"] == round((22.0 + 30.0 + 45.0 - 3 * 15.0) * 100, 2)
+
+
+def test_thirds_stop_is_only_the_48_ema_close_even_after_the_sales():
+    opt = FakeOption(15.0)
+    e = _thirds_trade(opt)
+    t = e.s["trades"][0]
+    opt.mid = 22.0
+    e.on_tick(at(10, 5), HALF_UP + 0.5, opt)
+    # a close through prev close's old spot and the 21 EMA but above the 48: stays
+    r = rib(7330.0, ema8=7340.0)
+    r.update(ema21=7335.0, ema48=7320.0)
+    e.on_bar(at(10, 9, 20), bar(10, 9, 7340, 7342, 7329, 7330), r, None, opt)
+    assert e.s["phase"] == "IN_TRADE"
+    r2 = dict(r, ema48=7335.0)
+    e.on_bar(at(10, 12, 20), bar(10, 12, 7330, 7331, 7325, 7326), r2, None, opt)
+    assert t["exit"] is not None and "48 EMA" in t["why"]
+    assert t["pnl"] == round((22.0 - 15.0) * 100 * 3, 2)    # 1 at 50%, 2 at the stop
+
+
+def test_thirds_half_size_is_two_and_both_are_sold():
+    opt = FakeOption(15.0)
+    e = fresh(vix=30)                                   # VIX 28+: half size
+    e.s["exits"] = "thirds"
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7340, 7312, 7338), rib(7338, ema8=7334),
+             None, opt)
+    e.on_tick(at(9, 53), 7334.0, opt)
+    t = e.s["trades"][0]
+    assert t["contracts"] == 2
+    e.on_tick(at(10, 5), HALF_UP + 0.5, opt)
+    opt.mid = 30.0
+    e.on_tick(at(10, 20), MID + 0.5, opt)
+    assert t["trim_n"] == 2 and t["exit"] is not None and e.s["phase"] == "WAIT"
+
+
+def test_time_warp_keeps_its_own_rules_and_old_trades_keep_theirs():
+    e = fresh()
+    e.s.update(exits="thirds", rules="latest")
+    assert not e.thirds                                 # latest wins
+    e2 = fresh()
+    assert not e2.thirds                                # no flag: the old exits

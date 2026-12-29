@@ -14,10 +14,10 @@ WHAT IT DOES — a copy of the paper bot's own trade
   before; its levels, entries and exits all come from SPX. sync() runs after
   every tick and copies what the paper trade just did:
 
-    paper BUY (CALL or PUT)     → BUY TO OPEN 2 SPY 0DTE contracts, same side,
-                                  strike nearest SPY's price
-    paper TRIM at 61.8%         → SELL TO CLOSE 1 (also on the bot's
-                                  lower-high "sell half")
+    paper BUY (CALL or PUT)     → BUY TO OPEN 3 SPY 0DTE contracts, same side,
+                                  strike nearest SPY's price (2026-12-28; was 2)
+    paper SELL at 50% / 61.8%   → SELL TO CLOSE 1 each time while 2+ are held
+                                  (older trades: the one TRIM at 61.8%)
     paper EXIT, any reason      → SELL TO CLOSE the rest (48 EMA / prev close
                                   stop, runner stops, +1 ATR, time stop,
                                   3:55 flat)
@@ -64,7 +64,7 @@ from datetime import datetime
 from pathlib import Path
 
 UNDERLYING = "SPY"
-CONTRACTS = 2
+CONTRACTS = 3              # 2026-12-28: 1 sold at 50%, 1 at 61.8%, 1 runner
 ACCT = "431"
 MAX_LIVE_TRADES = 2
 MAX_LIVE_LOSSES = 2
@@ -334,7 +334,7 @@ class Live:
         if not q or not q.get("ask"):
             self._say(eng, now, f"no SPY {side} quote: no live trade this time.")
             return
-        qty = 1 if s.get("half_size") else CONTRACTS
+        qty = (CONTRACTS + 1) // 2 if s.get("half_size") else CONTRACTS
         lt = {"engine_idx": idx, "side": side, "symbol": q["symbol"],
               "strike": q.get("strike"), "want": qty, "held": 0, "cost": 0.0,
               "fill": None, "trimmed": False, "sold": [], "pnl": None,
@@ -427,6 +427,7 @@ class Live:
                 lt["held"] -= qty
                 if o.get("trim"):
                     lt["trimmed"] = True     # an unfilled trim is simply re-sent
+                    lt["scaled"] = lt.get("scaled", 0) + 1
                 lt["sold"].append({"qty": qty, "px": px, "why": o["why"]})
                 self._say(eng, now, f"SOLD {qty} {lt['symbol']} at ${px:.2f} "
                           f"({(px - (lt['fill'] or px)) * 100 * qty:+.0f}): {o['why']}.")
@@ -534,16 +535,29 @@ class Live:
                        f"{lt['sell_tries']} tries. Still holding {lt['held']}: "
                        f"sell by hand in ...{ACCT}.")
             return
-        trim = tr.get("trimmed") or tr.get("trim_n")
-        due = exit_now or (trim and not lt["trimmed"] and lt["held"] >= 2)
+        # How many times the paper trade has sold part of itself: THIRDS
+        # trades (2026-12-28) sell at 50% and at 61.8%; older ones trim once.
+        # Live sells 1 contract per paper sale while it holds 2+, so the last
+        # contract always rides to the paper trade's exit.
+        if tr.get("plan") is not None:
+            paper = len(tr.get("sales") or [])
+        else:
+            paper = 1 if (tr.get("trimmed") or tr.get("trim_n")) else 0
+        done = lt.get("scaled", 1 if lt["trimmed"] else 0)
+        want = paper > done
+        due = exit_now or (want and lt["held"] >= 2)
         if due and not self._reconcile(eng, now, lt):
             return
         if exit_now:
             qty, why = lt["held"], f"the bot exited ({tr.get('why') or 'exit'})"
-        elif trim and not lt["trimmed"] and lt["held"] >= 2:
-            qty, why = 1, "the bot trimmed (61.8%): 1 out, 1 runs"
+        elif want and lt["held"] >= 2:
+            lvl = ((tr.get("sales") or [{}])[done] if tr.get("plan") is not None
+                   and done < len(tr.get("sales") or []) else {}).get("lvl")
+            at = {"half": "50%", "mid": "61.8%"}.get(lvl, "61.8%")
+            qty, why = 1, f"the bot sold part at {at}: 1 out, {lt['held'] - 1} left"
         else:
-            if trim:
+            if want:                        # only 1 left: it rides to the exit
+                lt["scaled"] = paper
                 lt["trimmed"] = True
             return
         q = self.quote(lt["side"], now.date(), lt["strike"])

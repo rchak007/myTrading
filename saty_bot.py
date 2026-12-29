@@ -599,19 +599,28 @@ def trades_summary(state: dict) -> tuple[str, str, str]:
             f" ({t.get('symbol') or ''})".replace(" ()", ""),
             f"Stop: a {BAR_MIN}-min close {word} the "
             f"{str(WARP_MIN) + '-min ' if WARP_MIN else ''}48 EMA "
-            f"({f2(t.get('ema48_entry'))} at entry, it moves) or {word} prev close {f2(pc)}",
-            f"Targets: 61.8% {f2(lv('mid', side))} (trim half) | +1 ATR {f2(lv('full', side))}",
+            f"({f2(t.get('ema48_entry'))} at entry, it moves)"
+            + ("" if t.get("plan") else f" or {word} prev close {f2(pc)}"),
+            (f"Targets: 50% {f2(lv('half', side))} | 61.8% {f2(lv('mid', side))} | "
+             f"+1 ATR {f2(lv('full', side))} (runner)" if t.get("plan") else
+             f"Targets: 61.8% {f2(lv('mid', side))} (trim half) | +1 ATR {f2(lv('full', side))}"),
         ]
         legs = [("BOUGHT", t.get("entry_at"), f"{n} at {px(t.get('entry'))}",
                  spx(t.get("spx_entry")), "")]
         rest = n - (t.get("trim_n") or 0)
-        if t.get("trim_n"):
+        if t.get("sales"):
+            for x in t["sales"]:
+                legs.append(("SOLD", x.get("at"), f"{x['n']} at {px(x.get('px'))}",
+                             spx(x.get("spx")),
+                             {"half": "50%", "mid": "61.8%"}.get(x.get("lvl"), "")))
+        elif t.get("trim_n"):
             legs.append(("SOLD", t.get("trim_at"), f"{t['trim_n']} at {px(t.get('trim_px'))}",
                          spx(t.get("spx_trim")), "trim"))
         if t.get("exit") is not None:
-            why = " ".join(str(t.get("why") or "").split())
-            legs.append(("SOLD", t.get("exit_at"), f"{rest} at {px(t['exit'])}",
-                         spx(t.get("spx_exit")), why[:140]))
+            if rest > 0:                     # THIRDS: nothing left when all sold
+                why = " ".join(str(t.get("why") or "").split())
+                legs.append(("SOLD", t.get("exit_at"), f"{rest} at {px(t['exit'])}",
+                             spx(t.get("spx_exit")), why[:140]))
         else:
             legs.append(("OPEN", None, f"{rest} still open", "", ""))
         pnl = t.get("pnl")
@@ -797,8 +806,12 @@ def load(day: date):
     # block: 8-13 entry, next-level strike, 50% trim, level-by-level runner).
     if WARP_MIN:
         eng.s["rules"] = "latest"
+        eng.s.pop("exits", None)
     else:
         eng.s.pop("rules", None)
+        # 2026-12-28: 10m, 3m (live) and 3m+Prep buy 3: 1 at 50%, 1 at 61.8%,
+        # a runner; the 48 EMA close is the only stop (saty_engine THIRDS).
+        eng.s["exits"] = "thirds"
     return eng, meta
 
 

@@ -85,7 +85,10 @@ class Clock:
         return self.t
 
 
-def setup(armed=True, **kw):
+def setup(armed=True, contracts=2, **kw):
+    """contracts=2: the order mechanics tests were written for 2 (the size
+    until 2026-12-28); the THIRDS tests below use the real 3."""
+    L.CONTRACTS = contracts
     d = Path(tempfile.mkdtemp())
     if armed:
         L.arm_path(d).write_text(json.dumps({"on": True}))
@@ -444,3 +447,61 @@ def test_last_call_also_when_halted():
     assert live.st["halted"]
     live.sync(NOW.replace(hour=15, minute=58), e)          # normal day, 4 PM close
     assert [s for s in e.s["steps"] if "SELL BY HAND NOW" in s]
+
+
+# ── THIRDS (2026-12-28): 3 contracts, 1 at 50%, 1 at 61.8%, 1 runner ───
+def _sell(e, lvl):
+    t = e.s["trades"][e.s["open"]]
+    t.setdefault("plan", [["half", 1], ["mid", 1]])
+    t.setdefault("sales", []).append({"lvl": lvl, "n": 1})
+    t["trimmed"] = True
+
+
+def test_real_size_is_three_and_it_sells_one_at_each_level():
+    assert "\nCONTRACTS = 3 " in open(L.__file__).read()   # the real default
+    live, b, e, px, *_ = setup(contracts=3)
+    e.enter("CALL")
+    e.s["trades"][0].update(plan=[["half", 1], ["mid", 1]], sales=[])
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.legs() == [("BUY_TO_OPEN", 3, "1.02")]
+    px["bid"] = 1.40
+    _sell(e, "half")
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 1, "1.40")
+    live.sync(NOW, e)
+    assert len(b.placed) == 2                     # nothing more until 61.8%
+    px["bid"] = 1.80
+    _sell(e, "mid")
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 1, "1.80")
+    assert live.st["trades"][0]["held"] == 1
+    live.sync(NOW, e)
+    assert len(b.placed) == 3                     # the runner rides
+    px["bid"] = 2.50
+    e.exit("RUNNER EXIT: +1 ATR")
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.legs()[-1] == ("SELL_TO_CLOSE", 1, "2.50")
+    t = live.st["trades"][0]
+    assert t["held"] == 0 and t["pnl"] == round((1.40 + 1.80 + 2.50 - 3 * 1.02) * 100, 2)
+
+
+def test_three_half_size_is_two_and_the_last_rides_to_the_exit():
+    live, b, e, px, *_ = setup(contracts=3)
+    e.s["half_size"] = True
+    e.enter("PUT")
+    e.s["trades"][0].update(plan=[["half", 1], ["mid", 1]], sales=[])
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert b.legs() == [("BUY_TO_OPEN", 2, "1.02")]
+    _sell(e, "half")
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    _sell(e, "mid")                                # paper sold its last one: exit
+    e.exit("ALL SOLD at 61.8%.")
+    live.sync(NOW, e)
+    live.sync(NOW, e)
+    assert [x[1] for x in b.legs()] == [2, 1, 1] and live.st["open"] is None
