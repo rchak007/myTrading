@@ -235,7 +235,8 @@ def read(mkt=None, now: datetime | None = None, log=print) -> dict:
         L.append(src("SPY history", cs, (lambda x: x * ratio) if ratio else None, "1-min"))
         L.append(src("SPY 24H samples (night_sampler)", cn,
                      (lambda x: x * ratio) if ratio else None, "1-hour"))
-        # The best live read: /ES first (Saty: ES is fine), else SPY.
+        # The best live read: /ES first, else SPY. (Our framing: Saty himself uses SPY 24H
+        # and says ES is fine; we prefer /ES because Schwab's SPY night has gaps and bad ticks.)
         px = None
         if ce.get("n") and basis is not None:
             px, from_ = ce["last_px"] - basis, "/ES"
