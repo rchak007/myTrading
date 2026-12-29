@@ -131,7 +131,23 @@ def bot_name() -> str:
     """For subjects: "10 MIN", "3 MIN", "3m/10m TIME WARP", "3m+PREP"."""
     if PREP:
         return f"{BAR_MIN}m+PREP"
-    return f"{BAR_MIN}m/{WARP_MIN}m TIME WARP" if WARP_MIN else f"{BAR_MIN} MIN"
+    if WARP_MIN:
+        return f"{BAR_MIN}m/{WARP_MIN}m TIME WARP"
+    # User, 2026-12-28: "3m is live bot can you send the subject also as LIVE?"
+    # Only while saty_live is armed, so the subject never claims real orders
+    # that aren't being sent.
+    return f"{BAR_MIN} MIN" + (" LIVE" if live_armed() else "")
+
+
+def live_armed() -> bool:
+    """The 3-min bot with saty_live armed (saty_live_on): real SPY orders."""
+    if BAR_MIN != 3 or WARP_MIN or WR or PREP:
+        return False
+    try:
+        import saty_live
+        return bool(saty_live.armed(STATE_DIR))
+    except Exception:                                    # noqa: BLE001
+        return False
 
 
 def ribbon_for(b: dict, closed: list[dict], warp_closed: list[dict] | None):

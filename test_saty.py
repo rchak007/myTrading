@@ -1253,3 +1253,21 @@ def test_the_prep_bot_is_paper_only_and_has_its_own_folder():
     assert not b.PREP
     src = open(b.__file__).read()
     assert "not WARP_MIN and not PREP and not WR and not preview" in src   # no live hook
+
+
+def test_the_3min_subject_says_live_only_while_armed(monkeypatch, tmp_path):
+    import json as _j
+    import saty_bot as b
+    try:
+        b.configure(3)
+        monkeypatch.setattr(b, "STATE_DIR", tmp_path)
+        assert b.bot_name() == "3 MIN"
+        (tmp_path / "live.json").write_text(_j.dumps({"on": True}))
+        assert b.bot_name() == "3 MIN LIVE"
+        assert b.subject_for("2026-12-29") == "[from SATY TRADING - 3 MIN LIVE] - Tue Dec 29"
+        b.configure(3, prep=True)
+        monkeypatch.setattr(b, "STATE_DIR", tmp_path)
+        assert b.bot_name() == "3m+PREP"                 # never LIVE
+    finally:
+        b.configure(10)
+    assert b.bot_name() == "10 MIN"
