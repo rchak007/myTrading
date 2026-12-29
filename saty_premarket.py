@@ -67,6 +67,17 @@ def _f(x, nd=2):
     return "—" if x is None else f"{x:,.{nd}f}"
 
 
+def target_day(now: datetime):
+    """The session this night leads into: today before the 4 PM ET close, else
+    the next weekday (2026-12-28: an evening run read LAST night, Thu -> Mon)."""
+    d = now.astimezone(ET).date()
+    if now.astimezone(ET).time() >= CLOSE or d.weekday() >= 5:
+        d += timedelta(days=1)
+        while d.weekday() >= 5:
+            d += timedelta(days=1)
+    return d
+
+
 def window(bars: list[dict], prev_day, day) -> list[dict]:
     """Bars from yesterday's 16:00 ET up to today's 09:30 ET."""
     return [b for b in bars
@@ -179,8 +190,8 @@ def read(mkt=None, now: datetime | None = None, log=print) -> dict:
     """Everything above as a dict plus text lines. Never raises."""
     import saty_bot as sb
     now = now or datetime.now(ET)
-    day = now.date()
-    out = {"at": now, "lines": [], "ok": False}
+    day = target_day(now)
+    out = {"at": now, "day": day, "lines": [], "ok": False}
     try:
         log("step: Schwab client")
         mkt = mkt or sb.Market()
@@ -203,7 +214,7 @@ def read(mkt=None, now: datetime | None = None, log=print) -> dict:
         samples = night_samples("SPY", prev, day)
         ce, cs, cn = coverage(es, now, 5), coverage(spy, now, 1), coverage(samples, now, 60)
         L = out["lines"]
-        L.append(f"Today's Day levels: prev close {_f(spx_close)} ({prev:%a %b %d}), "
+        L.append(f"{day:%a %b %d} Day levels: prev close {_f(spx_close)} ({prev:%a %b %d}), "
                  f"ATR {_f(lv['atr'])}. CALL trigger {_f(lv['levels']['trigger'][0])}, "
                  f"PUT trigger {_f(lv['levels']['trigger'][1])}. VIX {_f(vix)}.")
         L.append("")
@@ -270,11 +281,13 @@ def night_rows(r: dict, done: set) -> list[list]:
         done.add(key)
         c = conv or (lambda x: "")
         rnd = lambda x: round(x, 2) if isinstance(x, float) else x
+        # 24H samples have no open (2026-12-28: KeyError 'open' lost the whole write)
+        px = [h.get(k) for k in ("open", "high", "low", "close")]
         rows.append([h["t"].date().isoformat(), h["t"].strftime("%H:00"),
                      h["t"].astimezone(PT).strftime("%H:00"), src,
-                     rnd(h["open"]), rnd(h["high"]), rnd(h["low"]), rnd(h["close"]),
-                     rnd(c(h["open"])), rnd(c(h["high"])), rnd(c(h["low"])),
-                     rnd(c(h["close"])), h.get("n", "")])
+                     *[rnd(x) if x is not None else "" for x in px],
+                     *[rnd(c(x)) if x is not None else "" for x in px],
+                     h.get("n", "")])
     return rows
 
 
@@ -295,7 +308,7 @@ def send(r: dict, log=print, email: bool = False) -> bool:
         import saty_journal
         j = saty_journal.Journal("PRE", log=log)
         if j.on:
-            wp = written_path(now.date())
+            wp = written_path(r.get("day") or now.date())
             try:
                 done = set(json.loads(wp.read_text()))
             except (OSError, ValueError):

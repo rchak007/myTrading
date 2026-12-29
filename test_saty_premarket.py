@@ -201,3 +201,23 @@ def test_a_failed_read_leaves_an_error_row_in_pre(monkeypatch, tmp_path):
     pre = rows["PRE 2026-12"]
     assert any(x[3] == "ERROR" and "refresh token" in x[10] for x in pre)
     assert "NIGHT 2026-12" not in rows
+
+
+def test_an_evening_run_reads_tonight_for_the_next_session():
+    """2026-12-28 6:32 PM PT run read Thu 4 PM -> Mon 9:25 ET (last night)."""
+    mon_eve = datetime(2026, 12, 28, 21, 32, tzinfo=ET)
+    assert pm.target_day(mon_eve) == datetime(2026, 12, 29).date()
+    assert pm.target_day(NOW) == NOW.date()                          # 8:15 ET: today
+    fri_eve = datetime(2027, 1, 1, 17, 0, tzinfo=ET)
+    assert pm.target_day(fri_eve) == datetime(2027, 1, 4).date()     # -> Monday
+    sat = datetime(2027, 1, 2, 10, 0, tzinfo=ET)
+    assert pm.target_day(sat) == datetime(2027, 1, 4).date()
+
+
+def test_night_rows_take_24h_samples_without_an_open():
+    """night_sampler keeps only high / low / close (KeyError 'open' lost the write)."""
+    h = {"t": datetime(2026, 12, 28, 19, tzinfo=ET), "high": 690.0, "low": 688.0,
+         "close": 689.0}
+    rows = pm.night_rows({"hours": [("SPY 24H samples", h, lambda x: x * 10)]}, set())
+    assert rows[0][3] == "SPY 24H samples" and rows[0][4] == "" and rows[0][5] == 690.0
+    assert rows[0][8] == "" and rows[0][9] == 6900.0
