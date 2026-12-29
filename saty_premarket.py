@@ -261,6 +261,16 @@ def read(mkt=None, now: datetime | None = None, log=print) -> dict:
                  f"Overnight high {_f(hi)} (supply), low {_f(lo)} (demand).")
         L.append("PLAN, both sides (log only, our framing of Saty's V19 method):")
         L += ["  " + x for x in plan(px, lv)]
+        # Saty's PREP for the 3m+Prep paper bot (saty_prep.py, 2026-12-28)
+        try:
+            import saty_prep
+            prep = saty_prep.read(mkt, now, day)
+            prep.update(px=round(px, 2), src=from_, on_high=round(hi, 2),
+                        on_low=round(lo, 2), where=where(px, lv))
+            out["prep"] = prep
+            L += saty_prep.lines(prep)
+        except Exception as e:                           # noqa: BLE001
+            L.append(f"PREP: failed ({type(e).__name__}: {e})")
     except Exception as e:                               # noqa: BLE001
         out["lines"].append(f"Pre-market read failed: {type(e).__name__}: {e}")
         log(f"premarket read failed: {type(e).__name__}: {e}")
@@ -328,8 +338,9 @@ def send(r: dict, log=print, email: bool = False) -> bool:
                 for line in r["lines"] or ["Pre-market read failed (no detail)"]:
                     j.add(now, "ERROR", detail=line.strip())
             for line in r["lines"] if r.get("ok") else []:
-                if line.strip().startswith(("PRE-MARKET", "UP:", "DOWN:", "No ")):
-                    j.add(now, "PLAN" if "UP:" in line or "DOWN:" in line else "NOTE",
+                if line.strip().startswith(("PRE-MARKET", "UP:", "DOWN:", "No ", "PREP")):
+                    j.add(now, "PLAN" if "UP:" in line or "DOWN:" in line else
+                          "PREP" if line.strip().startswith("PREP") else "NOTE",
                           detail=line.strip())
             n = j.flush()
             if not j.pending.get(f"NIGHT {now:%Y-%m}"):      # written: remember
@@ -357,6 +368,12 @@ def main(argv=None) -> int:
     r = read(log=lambda m: print(m, flush=True))
     print("\n".join(r["lines"]))
     if "--print" not in argv:
+        if r.get("prep"):                       # for the 3m+Prep paper bot
+            try:
+                import saty_prep
+                print(f"prep saved: {saty_prep.save(r['prep'])}", flush=True)
+            except Exception as e:              # noqa: BLE001
+                print(f"prep save failed: {type(e).__name__}: {e}", flush=True)
         print("step: writing SATY-BOT-JOURNAL (NIGHT + PRE)", flush=True)
         wrote = send(r, email="--email" in argv)
         print(f"journal written: {wrote}", flush=True)

@@ -136,6 +136,16 @@ SIDE_SIGN = {"CALL": +1, "PUT": -1}
 #           close through the 21 = out (the bottom of the 13-21 zone, V17).
 #           No option-% trail. +1 ATR still sells the rest (V3 [21:44]).
 #   before the trim: unchanged (48 EMA close, prev-close close; V17-V19).
+# ── "3m+PREP" (2026-12-28): Saty's pre-market prep (V19) on the 3-min rules.
+# Set per bot by the runner (state["prep"] = saty_prep's dict; the 3m+Prep
+# paper bot only). With no prep in the state nothing below changes anything.
+#   VIX pivot  (Saty V19 [14:13]-[15:40]): at the trigger a CALL needs VIX
+#              below the pivot (bullish), a PUT above it (bearish). A new
+#              confirmation check, step 9.
+#   bias       (V19 [08:20] "more targets on the side the trend favours";
+#              our framing): the side against the pre-market bias sells
+#              EVERYTHING at the first target (no runner). With-bias and
+#              NEUTRAL days keep the normal trim + runner.
 LADDER = ("trigger", "gg", "half", "mid", "786", "full")
 LADDER_NAME = {"trigger": "the trigger", "gg": "38.2% (Golden Gate)", "half": "50%",
                "mid": "61.8% (Golden Fib)", "786": "78.6%", "full": "+1 ATR"}
@@ -383,6 +393,49 @@ class Engine:
             del hl[:-240]
 
     # ── context (log only): levels the bot does not trade on yet ─────────
+    def set_prep(self, now: datetime, prep: dict, src: str):
+        """3m+Prep: keep the pre-market prep and log it (step 3, "Prep")."""
+        s = self.s
+        s["prep"] = prep
+        v = prep.get("vix") or {}
+        b = prep.get("bias", "NEUTRAL")
+        fav = {"BULL": "CALL", "BEAR": "PUT"}.get(b)
+        txt = [f"PREP ({src}): bias {b}"
+               + (f" -> {fav}s keep the runner, {'PUT' if fav == 'CALL' else 'CALL'}s "
+                  f"sell everything at the first target" if fav else
+                  " -> both sides normal (trim + runner)") + "."]
+        if v:
+            txt.append(f"      VIX pivot {_f(v['pivot'], 1)} (VIX {_f(v['vix'])} {v['side']} "
+                       f"it, {v['reads']}): a CALL needs VIX below it at the trigger, "
+                       f"a PUT above it (Saty V19).")
+        else:
+            txt.append("      No VIX pivot: the VIX check passes (not blocking).")
+        if prep.get("px") is not None:
+            txt.append(f"      Pre-market SPX {_f(prep['px'])} from {prep.get('src')}, "
+                       f"{prep.get('where', '')}; overnight high "
+                       f"{_f(prep['on_high'])}, low {_f(prep['on_low'])}.")
+        self.step(3, now, "\n".join(txt), title="Prep")
+
+    def prep_vix_check(self, side: str) -> tuple[bool, str] | None:
+        """None when this bot has no prep; else (ok, text) for step 9."""
+        p = self.s.get("prep")
+        if p is None:
+            return None
+        v = p.get("vix") or {}
+        piv = v.get("pivot")
+        now_v = (self.s.get("ctx") or {}).get("vix_now")
+        if piv is None or now_v is None:
+            return True, "PREP VIX pivot: no live VIX or no pivot -> not blocking."
+        ok = now_v < piv if side == "CALL" else now_v > piv
+        return ok, (f"PREP VIX pivot (Saty V19): VIX {_f(now_v)} "
+                    f"{'below' if now_v < piv else 'above' if now_v > piv else 'at'} "
+                    f"{_f(piv, 1)} -> {'OK' if ok else 'AGAINST'} the {side} "
+                    f"(needs {'below' if side == 'CALL' else 'above'}).")
+
+    def prep_against(self, side: str) -> bool:
+        b = (self.s.get("prep") or {}).get("bias")
+        return (b == "BULL" and side == "PUT") or (b == "BEAR" and side == "CALL")
+
     def set_context(self, now: datetime, ctx: dict):
         """Overnight / prior-day levels, VIX at the open. Written once as a
         step; later bars refresh VWAP / PO in s['ctx']. Never changes a
@@ -612,6 +665,9 @@ class Engine:
              f"today (max {MAX_TRADES or 'no limit'}/{MAX_LOSSES or 'no limit'}) -> "
              f"{'OK' if rules_ok else 'STOP'}."),
         ]
+        pv = self.prep_vix_check(side)
+        if pv is not None:
+            checks.append((9, pv[0], pv[1]))
         ok = all(p for _, p, _ in checks)
         key = f"{side}:{','.join(str(n) for n, p, _ in checks if not p)}"
         if not ok and s["last_skip"] == key:
@@ -765,6 +821,11 @@ class Engine:
             n = max(1, n // 2)
             why_n += "; VIX/news HALF size"
         trim_n = n // 2
+        one = self.prep_against(side)
+        if one:
+            trim_n = 0
+            why_n += (f"; AGAINST the pre-market bias "
+                      f"({s['prep'].get('bias')}): all out at the first target, no runner")
         risk_txt = (f"-{OPTION_STOP:.0%} stop risks "
                     f"${_f(q['mid'] * OPTION_STOP * 100 * n, 0)}" if OPTION_STOP else
                     "technical stop (no option-% stop), so the whole premium is "
@@ -774,7 +835,8 @@ class Engine:
         self.step(14, now,
                   f"Size: {n} contract(s) ({why_n}) at ${_f(q['mid'] * 100 * n, 0)} "
                   f"premium; {risk_txt}. Plan: "
-                  + (f"sell {trim_n} at {tname}, {n - trim_n} runner(s) on a rising stop."
+                  + (f"sell all {n} at {tname} (against the prep bias)." if one else
+                     f"sell {trim_n} at {tname}, {n - trim_n} runner(s) on a rising stop."
                      if trim_n else f"1 contract - stop to entry at {tname}, then it runs "
                      "on a rising stop."))
         entry = round(q["mid"], 2)
@@ -805,6 +867,7 @@ class Engine:
             "ref_ext": (s["day_high"] if side == "CALL" else s["day_low"]),
             "lower_highs": 0, "swing_tc": None, "be_spx": None,
             "ema48_entry": e48,               # the technical stop line at entry
+            "one_target": one,                # 3m+Prep: against the bias, no runner
             "trim_lvl": (("mid" if self.reached(spx, self.lv("half", side), side)
                           else "half") if self.latest else None),
         })
@@ -908,6 +971,14 @@ class Engine:
                        f"{tr['spx_stop_name']} {_f(tr['spx_stop'])}.", q=q)
             return
         if not tr["trimmed"] and self.reached(spx, self.lv(self.trim_level(tr), side), side):
+            if tr.get("one_target"):
+                self._exit(now, quote, 17, f"TARGET: SPX {_f(spx)} hit "
+                           f"{LADDER_NAME[self.trim_level(tr)]} "
+                           f"({_f(self.lv(self.trim_level(tr), side))}). Against the "
+                           f"pre-market bias, so everything is sold here, no runner "
+                           f"(prep, V19 \"more targets on the side the trend favours\").",
+                           q=q)
+                return
             self._trim(now, spx, q)
         if self.latest and tr["trimmed"]:
             self._ladder(now, spx, side)

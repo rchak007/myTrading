@@ -796,7 +796,7 @@ def test_three_minute_bot_rolls_one_minute_bars_and_keeps_its_own_folder():
 
 def test_ops_pick_one_or_both_bots():
     import remote_ops as ro
-    assert ro._saty_args("") == ([10, 3, "tw", "wr"], [])
+    assert ro._saty_args("") == ([10, 3, "tw", "wr", "prep"], [])
     assert ro._saty_args("PUT 3") == ([3], ["PUT"])
     assert ro._saty_args("10") == ([10], [])
     assert ro._saty_dir(3).name == "saty-3m" and ro._saty_dir(10) == ro.SATY_DIR
@@ -1009,24 +1009,28 @@ def test_time_warp_ribbon_uses_closed_10min_bars_against_the_3min_close():
     assert b.WARP_MIN is None and b.STATE_DIR.name == "saty"
 
 
-def test_ops_launcher_knows_four_bots_and_keeps_their_processes_apart():
+def test_ops_launcher_knows_five_bots_and_keeps_their_processes_apart():
     import re
     import remote_ops as r
-    assert r.SATY_BARS == (10, 3, "tw", "wr")
-    assert r._saty_args("tw")[0] == ["tw"] and r._saty_args("")[0] == [10, 3, "tw", "wr"]
+    assert r.SATY_BARS == (10, 3, "tw", "wr", "prep")
+    assert r._saty_args("tw")[0] == ["tw"] and r._saty_args("")[0] == list(r.SATY_BARS)
     assert r._saty_args("wr")[0] == ["wr"]
+    assert r._saty_args("prep")[0] == ["prep"] == r._saty_args("3m+prep")[0]
     assert r._saty_cli("tw") == ["--bar", "3", "--warp", "10"]
     assert r._saty_cli("wr") == ["--bar", "3", "--wr"]
+    assert r._saty_cli("prep") == ["--bar", "3", "--prep"]
     bot = str(r.REPO / "saty_bot.py")
     assert re.search(r._saty_pattern(3), bot + " --bar 3")
     assert not re.search(r._saty_pattern(3), bot + " --bar 3 --warp 10")
     assert not re.search(r._saty_pattern(3), bot + " --bar 3 --wr")
+    assert not re.search(r._saty_pattern(3), bot + " --bar 3 --prep")
     assert re.search(r._saty_pattern("tw"), bot + " --bar 3 --warp 10")
     assert re.search(r._saty_pattern("wr"), bot + " --bar 3 --wr")
-    assert len({r._saty_lock(b) for b in r.SATY_BARS}) == 4
-    assert len({r._saty_dir(b) for b in r.SATY_BARS}) == 4
-    assert "satytw" in r.LOGS and "satywr" in r.LOGS
-
+    assert re.search(r._saty_pattern("prep"), bot + " --bar 3 --prep")
+    assert len({r._saty_lock(b) for b in r.SATY_BARS}) == 5
+    assert len({r._saty_dir(b) for b in r.SATY_BARS}) == 5
+    assert "satytw" in r.LOGS and "satywr" in r.LOGS and "satyprep" in r.LOGS
+    assert r._saty_name("prep") == "3m+Prep"
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
@@ -1172,3 +1176,80 @@ def test_bot_reads_the_close_from_schwab_then_the_list():
     c, why = sb.todays_close(M((None, "timeout")), date(2026, 12, 24))
     assert c == "13:00" and "built-in" in why
     assert sb.todays_close(M((None, "timeout")), date(2026, 12, 28))[0] == "16:00"
+
+
+# ── 3m+PREP: Saty's pre-market prep on the 3-min rules (2026-12-28) ────
+def _prep(bias="NEUTRAL", pivot=16.0, vix_now=15.0):
+    e = fresh()
+    e.set_prep(at(9, 30), {"bias": bias, "vix": {"pivot": pivot, "level": pivot,
+                                                "level_name": "+trigger", "vix": vix_now,
+                                                "side": "below", "reads": "bullish"}},
+               "test")
+    e.s["ctx"] = {"vix_now": vix_now}
+    return e
+
+
+def _arm_call(e, opt):
+    e.on_tick(at(9, 45, 5), 7310.0)
+    e.on_bar(at(9, 50, 20), bar(9, 50, 7315, 7340, 7312, 7338), rib(7338, ema8=7334),
+             None, opt)
+
+
+def test_prep_vix_pivot_blocks_a_call_when_vix_is_above_it():
+    opt = FakeOption(15.0)
+    e = _prep(vix_now=17.0)                       # above the 16 pivot: bearish
+    _arm_call(e, opt)
+    assert e.s["phase"] == "WAIT"
+    assert any("AGAINST the CALL" in x["text"] for x in e.s["steps"] if x["n"] == 9)
+    e2 = _prep(vix_now=15.0)                      # below: bullish, the CALL arms
+    _arm_call(e2, opt)
+    assert e2.s["phase"] == "ARMED"
+    assert any(x.get("title") == "Prep" for x in e2.s["steps"])
+
+
+def test_prep_against_the_bias_sells_everything_at_the_first_target():
+    opt = FakeOption(15.0)
+    e = _prep(bias="BEAR")                        # a CALL is against the bias
+    _arm_call(e, opt)
+    e.on_tick(at(9, 53), 7334.0, opt)
+    t = e.s["trades"][0]
+    assert e.s["phase"] == "IN_TRADE" and t["one_target"]
+    opt.mid = 30.0
+    e.on_tick(at(10, 20), MID + 1, opt)           # 61.8%: all out, no runner
+    assert t["exit"] == 30.0 and not t["trimmed"] and e.s["phase"] == "WAIT"
+    assert t["pnl"] == (30.0 - 15.0) * 100 * t["contracts"]
+    e2 = _prep(bias="BULL")                       # with the bias: normal trim
+    _arm_call(e2, opt := FakeOption(15.0))
+    e2.on_tick(at(9, 53), 7334.0, opt)
+    opt.mid = 30.0
+    e2.on_tick(at(10, 20), MID + 1, opt)
+    assert e2.s["trades"][0]["trimmed"] and e2.s["phase"] == "IN_TRADE"
+
+
+def test_no_prep_changes_nothing():
+    e = fresh()
+    assert e.prep_vix_check("CALL") is None and not e.prep_against("PUT")
+
+
+def test_vix_pivot_is_the_nearest_vix_level_to_the_half():
+    import saty_prep
+    from datetime import datetime as D
+    daily = [{"t": D(2026, 12, 1) + timedelta(days=i), "open": 15.0, "high": 16.0,
+              "low": 14.0, "close": 15.0, "volume": 0} for i in range(30)]
+    p = saty_prep.vix_pivot(daily, 15.6)          # ATR 2: trigger +0.47 -> 15.47
+    assert p["level_name"] == "+trigger" and p["pivot"] == 15.5 and p["reads"] == "bearish"
+    assert saty_prep.bias([100.0 + i for i in range(60)])[0] == "BULL"
+    assert saty_prep.bias([200.0 - i for i in range(60)])[0] == "BEAR"
+
+
+def test_the_prep_bot_is_paper_only_and_has_its_own_folder():
+    import saty_bot as b
+    try:
+        b.configure(3, prep=True)
+        assert b.PREP and b.STATE_DIR.name == "saty-3m-prep"
+        assert b.journal_label() == "3m+Prep" and b.bot_name() == "3m+PREP"
+    finally:
+        b.configure(10)
+    assert not b.PREP
+    src = open(b.__file__).read()
+    assert "not WARP_MIN and not PREP and not WR and not preview" in src   # no live hook

@@ -88,8 +88,11 @@ TICK_S = 30
 WARPS = {3: (10,)}             # TIME WARP pairs allowed: 3-min candles + 10-min ribbon
 
 
-def state_dir_for(bar_min: int, warp: int | None = None, wr: bool = False) -> Path:
+def state_dir_for(bar_min: int, warp: int | None = None, wr: bool = False,
+                  prep: bool = False) -> Path:
     """10-min keeps the original folder so its history (trades.csv) carries on."""
+    if prep:
+        return STATE_BASE / f"saty-{bar_min}m-prep"
     if wr:
         return STATE_BASE / f"saty-{bar_min}m-wr"
     if warp:
@@ -100,20 +103,24 @@ def state_dir_for(bar_min: int, warp: int | None = None, wr: bool = False) -> Pa
 BAR_MIN = 10
 WARP_MIN: int | None = None    # Time Warp: the ribbon's bar length (None = BAR_MIN)
 WR = False                     # Wave Rider paper bot (wave_rider.py), 3-min only
+PREP = False                   # 3m+Prep paper bot (saty_prep.py), 3-min only, NEVER live
 STATE_DIR = state_dir_for(BAR_MIN)
 
 
-def configure(bar_min: int, warp: int | None = None, wr: bool = False):
+def configure(bar_min: int, warp: int | None = None, wr: bool = False,
+              prep: bool = False):
     """Point this module at one bot. Called once, before anything else."""
-    global BAR_MIN, WARP_MIN, STATE_DIR, WR
+    global BAR_MIN, WARP_MIN, STATE_DIR, WR, PREP
     if bar_min not in BARS:
         raise ValueError(f"bar must be one of {BARS}, not {bar_min}")
     if warp and warp not in WARPS.get(bar_min, ()):
         raise ValueError(f"Time Warp {bar_min}/{warp} is not one of {WARPS}")
     if wr and (bar_min != 3 or warp):
         raise ValueError("Wave Rider runs on 3-min bars only, without Time Warp")
-    BAR_MIN, WARP_MIN, WR = bar_min, (warp or None), bool(wr)
-    STATE_DIR = state_dir_for(bar_min, warp, wr)
+    if prep and (bar_min != 3 or warp or wr):
+        raise ValueError("3m+Prep runs on 3-min bars only, without Time Warp or Wave Rider")
+    BAR_MIN, WARP_MIN, WR, PREP = bar_min, (warp or None), bool(wr), bool(prep)
+    STATE_DIR = state_dir_for(bar_min, warp, wr, prep)
 
 
 def bar_label() -> str:
@@ -121,7 +128,9 @@ def bar_label() -> str:
 
 
 def bot_name() -> str:
-    """For subjects: "10 MIN", "3 MIN", "3m/10m TIME WARP"."""
+    """For subjects: "10 MIN", "3 MIN", "3m/10m TIME WARP", "3m+PREP"."""
+    if PREP:
+        return f"{BAR_MIN}m+PREP"
     return f"{BAR_MIN}m/{WARP_MIN}m TIME WARP" if WARP_MIN else f"{BAR_MIN} MIN"
 
 
@@ -904,7 +913,9 @@ def undo_false_holiday(day: date) -> bool:
 
 
 def journal_label() -> str:
-    """The bot's tab label in SATY-BOT-JOURNAL: 10m, 3m, TW or WR."""
+    """The bot's tab label in SATY-BOT-JOURNAL: 10m, 3m, TW, WR or 3m+Prep."""
+    if PREP:
+        return f"{BAR_MIN}m+Prep"
     return "WR" if WR else "TW" if WARP_MIN else f"{BAR_MIN}m"
 
 
@@ -966,6 +977,26 @@ def todays_close(mkt, day: date) -> tuple[str, str]:
     return "16:00", f"normal close assumed ({why})"
 
 
+def load_prep(eng: Engine, mkt, now: datetime, day: date):
+    """3m+Prep: the pre-market prep saty_premarket.py saved at 5:15 / 6:15 AM
+    PT (the newest), or - if that run failed - worked out now. Never raises."""
+    try:
+        import saty_prep
+        p = saty_prep.load(day)
+        if p:
+            at = datetime.fromisoformat(p["at"]).astimezone(PT)
+            src = f"saved by the {at:%H:%M} PT pre-market run"
+        else:
+            p = saty_prep.read(mkt, now, day)
+            src = "no pre-market file today, worked out at the open"
+        eng.set_prep(now, p, src)
+        log(f"prep: {src}; bias {p.get('bias')}, VIX pivot "
+            f"{(p.get('vix') or {}).get('pivot')}")
+    except Exception as e:                               # noqa: BLE001
+        eng.s["prep"] = {}
+        log(f"prep failed ({type(e).__name__}: {e}); trading as the plain 3-min bot")
+
+
 def run(preview: bool = False) -> int:
     day = now_et().date()
     if day.weekday() >= 5:
@@ -1013,7 +1044,7 @@ def run(preview: bool = False) -> int:
     # REAL SPY 0DTE option orders (saty_live.py), 3-min bot only, OFF unless
     # armed with saty_live_on. Built every run; does nothing while unarmed.
     live = None
-    if BAR_MIN == 3 and not WARP_MIN and not preview:
+    if BAR_MIN == 3 and not WARP_MIN and not PREP and not WR and not preview:
         try:
             import saty_live
             live = saty_live.Live(
@@ -1030,6 +1061,9 @@ def run(preview: bool = False) -> int:
             continue
         if not (eng.s.get("ctx") or {}).get("written"):
             eng.set_context(now, context_at_open(mkt, day))
+            save(day, eng, meta)
+        if PREP and eng.s.get("prep") is None:
+            load_prep(eng, mkt, now, day)
             save(day, eng, meta)
 
         # Closed bars (BAR_MIN long) we haven't fed yet.
@@ -1209,8 +1243,10 @@ def main() -> int:
                     help="TIME WARP: the ribbon's bar length (only 10, with --bar 3)")
     ap.add_argument("--wr", action="store_true",
                     help="WAVE RIDER paper bot (wave_rider.py), with --bar 3")
+    ap.add_argument("--prep", action="store_true",
+                    help="3m+PREP paper bot: Saty's pre-market prep (saty_prep.py), --bar 3")
     a = ap.parse_args()
-    configure(a.bar, a.warp, a.wr)
+    configure(a.bar, a.warp, a.wr, a.prep)
     if a.check:
         return check()
     try:
