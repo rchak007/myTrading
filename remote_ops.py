@@ -120,6 +120,7 @@ LOGS = {
     "satywr": STATE_DIR / "saty-3m-wr" / "bot.log",    # Wave Rider paper bot
     "satyprep": STATE_DIR / "saty-3m-prep" / "bot.log",  # 3m+Prep paper bot
     "satypre": STATE_DIR / "saty-pre" / "premarket.log",  # saty_premarket.py
+    "satycrypto": STATE_DIR / "saty-crypto-virtual" / "run.log",  # saty_crypto.py (paper)
 }
 
 # Directories you may pass to ls. Same rule: key in, path out.
@@ -397,6 +398,7 @@ PY_VERBS = {
     "notes":         (False, False),
     "run_signals":  (False, False),
     "run_crypto_sheets": (False, False),
+    "crypto_saty":  (False, False),
 }
 
 
@@ -1228,6 +1230,88 @@ def saty_premarket_autostart(now=None) -> None:
         print(f"saty premarket autostart skipped: {type(e).__name__}: {e}")
 
 
+# ── Saty Multiday on Hyperliquid VIRTUAL: PAPER ONLY (saty_crypto.py) ──────
+# User 2026-12-31: "Ok let's do multi day with 1 hr chart". Runs once an hour,
+# 24/7, a few minutes after the hourly bar closes. No orders, no key.
+SATY_CRYPTO_DIR = STATE_DIR / "saty-crypto-virtual"
+
+
+def _saty_crypto_launch(tag: str):
+    import shutil
+    import subprocess as sp
+    for tool in ("setsid", "timeout"):
+        if not shutil.which(tool):
+            return 1, f"{tool} is not installed"
+    py, script = REPO / ".venv" / "bin" / "python", REPO / "saty_crypto.py"
+    if not script.exists():
+        return 1, "saty_crypto.py is not in the repo yet - git_pull first"
+    SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
+    fh = LOGS["satycrypto"].open("a", buffering=1)
+    fh.write(f"\n--- {tag} ---\n")
+    sp.Popen(["setsid", "--fork", "timeout", "300", str(py), "-u", str(script)],
+             cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh,
+             stderr=sp.STDOUT, start_new_session=True)
+    return 0, "VIRTUAL Multiday paper run started. Log: tail_log satycrypto"
+
+
+def saty_crypto_autostart(now=None) -> None:
+    """Every hour from :03 (the 1-hour bar has closed), once per hour."""
+    try:
+        from datetime import datetime as _dt
+        now = now or _dt.now()
+        if now.minute < 3 or (SATY_CRYPTO_DIR / "disabled").exists():
+            return
+        if not (REPO / "saty_crypto.py").exists():
+            return
+        hour = now.strftime("%Y-%m-%d %H")
+        mark = SATY_CRYPTO_DIR / "last-hour"
+        try:
+            if mark.read_text().strip() == hour:
+                return
+        except OSError:
+            pass
+        SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
+        mark.write_text(hour)
+        _saty_crypto_launch(f"auto {hour}")
+    except Exception as e:                               # noqa: BLE001
+        print(f"saty crypto autostart skipped: {type(e).__name__}: {e}")
+
+
+def _crypto_saty(arg: str) -> tuple[int, str]:
+    import json as _json
+    a = (arg or "status").strip().lower()
+    if a == "off":
+        SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
+        (SATY_CRYPTO_DIR / "disabled").write_text("off\n")
+        return 0, "VIRTUAL Multiday paper bot OFF (no more hourly runs)."
+    if a == "on":
+        (SATY_CRYPTO_DIR / "disabled").unlink(missing_ok=True)
+        return 0, "VIRTUAL Multiday paper bot ON: it runs at the next hour (:03)."
+    if a == "run":
+        return _saty_crypto_launch("manual")
+    if a != "status":
+        return 2, "crypto_saty takes status (blank), run, off or on"
+    out = [f"VIRTUAL Multiday PAPER bot - enabled: "
+           f"{'no' if (SATY_CRYPTO_DIR / 'disabled').exists() else 'yes'}"]
+    try:
+        st = _json.loads((SATY_CRYPTO_DIR / "state.json").read_text())
+    except (OSError, ValueError):
+        st = {}
+    out.append(f"week {st.get('week', '-')}, last 1-hour bar {st.get('last_bar', '-')} (UTC)")
+    p = st.get("pos")
+    out.append(f"open: {p['side']} at {p['entry']} since {p['at']}, {p['left']}/3 left, "
+               f"realized ${p['realized']:.2f}" if p else "open: none")
+    done = st.get("closed", [])
+    out.append(f"closed trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}")
+    for c in done[-5:]:
+        out.append(f"  {c['side']} {c['at'][:16]} -> {c['out'][:16]} {c['how']}: ${c['pnl']}")
+    try:
+        out += ["", "log:"] + LOGS["satycrypto"].read_text().splitlines()[-6:]
+    except OSError:
+        pass
+    return 0, "\n".join(out)
+
+
 def saty_autostart() -> None:
     """Called by every poll. Weekdays inside SATY_WINDOW (Pacific), start
     each bot if it isn't running, isn't done for the day and isn't OFF.
@@ -1456,6 +1540,9 @@ def _run_pyverb(verb: str, arg: str) -> tuple[int, str]:
 
     if verb == "run_crypto_sheets":
         return _run_crypto_sheets()
+
+    if verb == "crypto_saty":
+        return _crypto_saty(arg)
 
     if verb.startswith("saty_"):
         return _run_saty(verb, arg)
@@ -2004,7 +2091,7 @@ VERB_DOCS = [
     ("svc_log", "—", "svc_log", "Last 80 journal lines for the bot service. Can time out if the box is busy."),
     ("ls", "repo | jobs | bots", "ls  jobs", "Directory listing for one of the three repos."),
     ("locks", "—", "locks", "What is holding each flock, and for how long. A stale lock makes every later run exit SILENTLY — `flock -n` is quiet by design."),
-    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
+    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
     ("pip_upgrade", "package name", "pip_upgrade  yfinance", "Upgrade one allowlisted library in the venv (yfinance, curl_cffi, requests, pandas, gspread). Shows the version before and after."),
 
     ("token_status", "—", "token_status", "Schwab token state and days remaining."),
@@ -2024,6 +2111,7 @@ VERB_DOCS = [
     ("saty_live_off", "—", "saty_live_off", "Stop live SPY option entries on the 3-min bot. Contracts already held are still sold by the bot's exits while it runs."),
     ("saty_live_flat", "—", "saty_live_flat", "Tell the 3-min bot you sold today's live SPY option yourself, so it won't try to sell it. It closes the live trade on its next tick (P&L shows 'not known'). Use only after you've really sold it. The bot also checks the real position before every sell, so this just makes it tidy."),
     ("saty_live_status", "—", "saty_live_status","Is live SPY option trading armed, and the last 3 days' live trades (contract, fill, held, P&L, working order, any HALT)."),
+    ("crypto_saty", "blank (status), run, off or on", "crypto_saty", "VIRTUAL Multiday PAPER bot on Hyperliquid (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side, $1,000 paper; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. Runs itself every hour 24/7 (:03). NO ORDERS. blank = status (open trade, closed P&L, last log lines); run = one run now; off / on = stop / resume the hourly runs. Log: tail_log satycrypto. Journal: CRYPTO VIRTUAL tab in SATY-BOT-JOURNAL."),
     ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",
@@ -2243,6 +2331,7 @@ def main() -> int:
     if not args.dry_run:
         saty_premarket_autostart()
         saty_autostart()
+        saty_crypto_autostart()
 
     ws = open_sheet()
 

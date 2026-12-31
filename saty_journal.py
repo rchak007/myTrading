@@ -49,6 +49,9 @@ COLS = ["Date", "Time PT", "Time ET", "Event", "SPX", "Side", "Strike", "Qty",
         "Price", "P&L", "Detail"]
 DAY_COLS = ["Date", "Bot", "Trades", "P&L", "Open", "High (ET)", "Low (ET)",
             "Close", "ATR used", "Levels reached", "Prev close", "ATR", "VIX", "Note"]
+# CRYPTO <COIN> YYYY-MM (saty_crypto.py, Hyperliquid paper): times in UTC, PT.
+CRYPTO_COLS = ["Date UTC", "PT", "Time UTC", "Event", "Price", "Side", "Thirds left",
+               "P&L $", "Detail"]
 # NIGHT YYYY-MM (saty_premarket.py): one row per hour per source overnight.
 NIGHT_COLS = ["Date", "Hour ET", "Hour PT", "Source", "Open", "High", "Low", "Close",
               "SPX open", "SPX high", "SPX low", "SPX close", "Bars"]
@@ -173,7 +176,8 @@ class Journal:
                 if not rows:
                     continue
                 cols = (DAY_COLS if tab.startswith("DAYS ") else
-                        NIGHT_COLS if tab.startswith("NIGHT ") else COLS)
+                        NIGHT_COLS if tab.startswith("NIGHT ") else
+                        CRYPTO_COLS if tab.startswith("CRYPTO ") else COLS)
                 ws = self._tab(tab, cols)
                 osh._quota_retry(ws.append_rows, rows, value_input_option="RAW",
                                  log=self.log, what=f"journal {tab}")

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""test_saty_crypto.py — VIRTUAL Multiday paper bot rules, with made-up bars."""
+from datetime import datetime, timedelta, timezone
+
+import saty_crypto as c
+
+UTC = timezone.utc
+# Levels: prev close 1.00, weekly ATR 0.10 -> trigger 1.0236 / 0.9764,
+# 50% 1.05 / 0.95, 61.8% 1.0618 / 0.9382, 1 ATR 1.10 / 0.90.
+LV = {"prev_close": 1.0, "atr": 0.1, "week": "2026-W53",
+      "levels": {k: (1 + f * 0.1, 1 - f * 0.1) for k, f in c.sl.FIBS.items()}}
+T0 = datetime(2026, 12, 29, 0, tzinfo=UTC)               # Tue, week 53
+
+
+def bar(i, close, high=None, low=None, open_=None):
+    return {"t": T0 + timedelta(hours=i), "open": open_ or close,
+            "high": high or close, "low": low or close, "close": close}
+
+
+def rising(n=80, to=1.03):
+    """Closes climbing to `to`: the ribbon is stacked bull."""
+    return [0.95 + (to - 0.95) * k / (n - 1) for k in range(n)]
+
+
+def enter_long():
+    s = {"week": "2026-W53", "armed": {"LONG": True, "SHORT": True}}
+    closes = rising()
+    ev = c.on_bar(s, bar(80, closes[-1]), closes, LV)
+    return s, closes, ev
+
+
+def test_long_entry_on_trigger_close_with_stacked_ribbon():
+    s, _, ev = enter_long()
+    assert [e["kind"] for e in ev] == ["ENTRY"]
+    assert s["pos"]["side"] == "LONG" and s["pos"]["left"] == 3
+    assert not s["armed"]["LONG"]                        # one entry until re-armed
+
+
+def test_no_entry_inside_the_box_or_past_618():
+    s = {"week": "2026-W53", "armed": {"LONG": True, "SHORT": True}}
+    assert c.on_bar(s, bar(80, 1.01), rising(to=1.01), LV) == []
+    assert c.on_bar(s, bar(81, 1.07), rising(to=1.07), LV) == []     # already past 61.8%
+    assert s.get("pos") is None
+
+
+def test_thirds_50_then_618_then_runner_at_1_atr():
+    s, closes, _ = enter_long()
+    e = s["pos"]["entry"]
+    ev = c.on_bar(s, bar(81, 1.06, high=1.065), closes + [1.06], LV)
+    assert [x["kind"] for x in ev] == ["SOLD", "SOLD"]
+    assert s["pos"]["left"] == 1
+    ev = c.on_bar(s, bar(82, 1.09, high=1.10), closes + [1.06, 1.09], LV)
+    assert ev[-1]["kind"] == "EXIT" and s["pos"] is None
+    q = c.NOTIONAL / e / 3
+    want = ((1.05 - e) + (1.0618 - e) + (1.10 - e)) * q
+    got = s["closed"][-1]["pnl"]
+    assert abs(got - want) < 2.0, (got, want)            # fees only
+
+
+def test_48_ema_close_is_the_stop():
+    s, closes, _ = enter_long()
+    ev = c.on_bar(s, bar(81, 0.97, low=0.97), closes + [0.97], LV)
+    assert ev[-1]["kind"] == "EXIT" and "48 EMA" in ev[-1]["text"]
+    assert s["closed"][-1]["pnl"] < 0
+
+
+def test_short_mirror():
+    s = {"week": "2026-W53", "armed": {"LONG": True, "SHORT": True}}
+    closes = [1.05 - 0.08 * k / 79 for k in range(80)]   # falling to 0.97
+    ev = c.on_bar(s, bar(80, closes[-1]), closes, LV)
+    assert ev and ev[0]["kind"] == "ENTRY" and s["pos"]["side"] == "SHORT"
+    ev = c.on_bar(s, bar(81, 0.96, low=0.949), closes + [0.96], LV)
+    assert [x["kind"] for x in ev] == ["SOLD"]           # 50% only
+    assert ev[0]["pnl"] > 0
+
+
+def test_new_week_closes_the_rest_and_resets_levels():
+    s, closes, _ = enter_long()
+    lv2 = dict(LV, week="2027-W01")
+    ev = c.on_bar(s, bar(200, 1.01, open_=1.04), closes + [1.01], lv2)
+    assert ev[0]["kind"] == "EXIT" and "new week" in ev[0]["text"]
+    assert ev[1]["kind"] == "LEVELS"
+    assert s["week"] == "2027-W01" and s["armed"] == {"LONG": True, "SHORT": True}
+
+
+def test_rearm_after_close_back_inside_box():
+    s, closes, _ = enter_long()
+    c.on_bar(s, bar(81, 0.97), closes + [0.97], LV)      # stopped out
+    assert c.on_bar(s, bar(82, 1.03), closes + [0.97, 1.03], LV) == []  # not armed
+    c.on_bar(s, bar(83, 1.0), closes + [0.97, 1.03, 1.0], LV)          # inside -> re-arm
+    assert s["armed"]["LONG"]
+
+
+def test_week_key_is_iso_monday_utc():
+    assert c.week_key(datetime(2026, 12, 27, 23, tzinfo=UTC)) == "2026-W52"   # Sunday
+    assert c.week_key(datetime(2026, 12, 28, 0, tzinfo=UTC)) == "2026-W53"    # Monday
+
+
+def test_candles_drop_the_forming_bar():
+    now = datetime(2026, 12, 31, 17, 30, tzinfo=UTC)
+    ms = lambda d: int(d.timestamp() * 1000)
+    raw = [{"t": ms(now - timedelta(hours=2, minutes=30)), "T": ms(now - timedelta(hours=1, minutes=30)) - 1,
+            "o": "1", "h": "1", "l": "1", "c": "1"},
+           {"t": ms(now - timedelta(minutes=30)), "T": ms(now + timedelta(minutes=30)) - 1,
+            "o": "1", "h": "1", "l": "1", "c": "1"}]
+    assert len(c.candles("VIRTUAL", "1h", 1, now, post=lambda b: raw)) == 1
+
+
+def test_run_respects_off_switch(monkeypatch, tmp_path):
+    monkeypatch.setattr(c, "STATE_DIR", tmp_path)
+    (tmp_path / "disabled").write_text("off")
+    msgs = []
+    assert c.run(post=lambda b: [], log=msgs.append) == [] and "OFF" in msgs[0]
+
+
+def test_autostart_once_per_hour(monkeypatch, tmp_path):
+    import remote_ops as ro
+    calls = []
+    monkeypatch.setattr(ro, "SATY_CRYPTO_DIR", tmp_path)
+    monkeypatch.setattr(ro, "_saty_crypto_launch", lambda tag: calls.append(tag) or (0, ""))
+    t = datetime(2026, 12, 31, 10, 2)
+    ro.saty_crypto_autostart(t)                          # :02 -> too early
+    ro.saty_crypto_autostart(t.replace(minute=3))
+    ro.saty_crypto_autostart(t.replace(minute=20))       # same hour -> no
+    ro.saty_crypto_autostart(t.replace(hour=11, minute=4))
+    assert len(calls) == 2
+    (tmp_path / "disabled").write_text("off")
+    ro.saty_crypto_autostart(t.replace(hour=12, minute=4))
+    assert len(calls) == 2
+
+
+def test_verb_is_documented():
+    import remote_ops as ro
+    assert "crypto_saty" in ro.PY_VERBS
+    assert any(d[0] == "crypto_saty" for d in ro.VERB_DOCS)
