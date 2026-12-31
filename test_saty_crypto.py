@@ -237,3 +237,11 @@ def test_run_only_trades_live_when_armed(monkeypatch, tmp_path):
     (tmp_path / "live-armed").write_text("armed")
     c.run(now.replace(hour=18), post=post, log=lambda m: None, live=FakeHL())
     assert called == [1]
+
+
+def test_bare_address_sets_the_account(monkeypatch, tmp_path):
+    import remote_ops as ro
+    monkeypatch.setattr(scl, "CONFIG", tmp_path / "cfg.json")
+    addr = "0x" + "ab" * 20
+    code, msg = ro._crypto_saty(addr)
+    assert code == 0 and scl.load_config()["account"] == addr

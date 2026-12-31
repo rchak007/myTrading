@@ -1283,6 +1283,8 @@ def _crypto_saty(arg: str) -> tuple[int, str]:
     import json as _json
     import re as _re
     toks = (arg or "status").split()
+    if len(toks) == 1 and _re.fullmatch(r"0x[0-9a-fA-F]{40}", toks[0]):
+        toks = ["account", toks[0]]          # a bare address = account <address>
     a = toks[0].lower()
     if a in ("account", "max", "keyenv", "check", "live_on", "live_off", "flat"):
         import saty_crypto_live as scl
