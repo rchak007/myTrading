@@ -40,6 +40,11 @@ HERE = Path(__file__).resolve().parent
 CONFIG = Path(os.getenv("SATY_CRYPTO_CONFIG",
                         Path.home() / ".config" / "myTrading" / "saty_crypto.json"))
 DEFAULT_KEY_ENV = "HL_API_KEY_ENCRYPTED"
+# The API wallet ("agent") key MADE ON PI 1 by `crypto_saty newkey`: Fernet-
+# encrypted, mode 0600, never printed. Only its PUBLIC address leaves Pi 1;
+# the user approves that address at app.hyperliquid.xyz/API. An agent can
+# trade but cannot withdraw. Used before the .env var when it exists.
+AGENT_FILE = Path(os.getenv("SATY_CRYPTO_AGENT_FILE", CONFIG.parent / "hl_agent.enc"))
 DEFAULT_MAX_USD = 600.0
 USE = 0.95                       # of account value: leaves room for fees
 SLIPPAGE = 0.05
@@ -85,8 +90,34 @@ def _sdk():
     return Info, Exchange, constants
 
 
-def _api_key(key_env: str) -> str:
+def _fernet():
     from cryptography.fernet import Fernet
+    kp = os.getenv("BOT_FERNET_KEY_PATH", "/etc/myTrading/bot.key")
+    if not os.path.exists(kp):
+        kp = os.getenv("JUPBOT_FERNET_KEY_PATH", "/etc/myTrading/jupbot.key")
+    with open(kp, "rb") as f:
+        return Fernet(f.read().strip())
+
+
+def new_agent(force: bool = False) -> str:
+    """Make a fresh API wallet key on Pi 1; return its PUBLIC address."""
+    import eth_account
+    if AGENT_FILE.exists() and not force:
+        raise RuntimeError("an API wallet key already exists (crypto_saty newkey force "
+                           "replaces it; the old one stops working here)")
+    acct = eth_account.Account.create()
+    enc = _fernet().encrypt(acct.key.hex().encode()).decode()
+    AGENT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = AGENT_FILE.with_suffix(".tmp")
+    tmp.write_text(enc + "\n")
+    os.chmod(tmp, 0o600)
+    tmp.replace(AGENT_FILE)
+    return acct.address
+
+
+def _api_key(key_env: str) -> str:
+    if AGENT_FILE.exists():
+        return _fernet().decrypt(AGENT_FILE.read_text().strip().encode()).decode().strip()
     try:
         from dotenv import load_dotenv
         load_dotenv(HERE / ".env")
@@ -94,12 +125,9 @@ def _api_key(key_env: str) -> str:
         pass
     enc = (os.getenv(key_env) or "").strip()
     if not enc:
-        raise RuntimeError(f".env var {key_env} is empty or missing")
-    kp = os.getenv("BOT_FERNET_KEY_PATH", "/etc/myTrading/bot.key")
-    if not os.path.exists(kp):
-        kp = os.getenv("JUPBOT_FERNET_KEY_PATH", "/etc/myTrading/jupbot.key")
-    with open(kp, "rb") as f:
-        return Fernet(f.read().strip()).decrypt(enc.encode()).decode().strip()
+        raise RuntimeError(f"no API wallet key: run crypto_saty newkey (it makes one on "
+                           f"Pi 1), then approve its address at app.hyperliquid.xyz/API")
+    return _fernet().decrypt(enc.encode()).decode().strip()
 
 
 class HL:
@@ -267,7 +295,8 @@ def check(coin: str, state_dir: Path) -> list[str]:
     """Everything needed for live, without placing an order."""
     cfg = load_config()
     out = [f"armed: {'YES' if armed(state_dir) else 'no'}",
-           f"account: {short(cfg.get('account', ''))}  key var: {cfg['key_env']}  "
+           f"account: {short(cfg.get('account', ''))}  key: "
+           f"{'made on Pi 1 (newkey)' if AGENT_FILE.exists() else '.env ' + cfg['key_env']}  "
            f"max per trade: ${float(cfg['max_usd']):,.0f}"]
     try:
         _sdk()
@@ -277,15 +306,16 @@ def check(coin: str, state_dir: Path) -> list[str]:
         return out
     try:
         hl = HL(cfg)
-        out.append(f"API wallet key: decrypts OK (API wallet {short(hl.wallet.address)})")
+        out.append(f"API wallet key: decrypts OK (API wallet {hl.wallet.address})")
         role = hl.info.post("/info", {"type": "userRole", "user": hl.wallet.address})
         master = ((role or {}).get("data") or {}).get("user", "")
         if role.get("role") == "agent" and master.lower() == cfg["account"].lower():
             out.append("API wallet: approved for this account")
         else:
             out.append(f"API wallet: NOT approved for this account (role {role.get('role')}, "
-                       f"master {short(master)}). Create one at app.hyperliquid.xyz/API "
-                       "while connected with the account that holds the USDC")
+                       f"master {short(master)}). At app.hyperliquid.xyz/API, connected with "
+                       "the account that holds the USDC, authorize the API wallet address "
+                       "above")
         v = hl.account_value()
         out.append(f"Perps account value: ${v:,.2f} -> next trade ~${min(v * USE, float(cfg['max_usd'])):,.2f}")
         out.append(f"{coin} position now: {hl.position(coin)}")

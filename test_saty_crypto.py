@@ -245,3 +245,27 @@ def test_bare_address_sets_the_account(monkeypatch, tmp_path):
     addr = "0x" + "ab" * 20
     code, msg = ro._crypto_saty(addr)
     assert code == 0 and scl.load_config()["account"] == addr
+
+
+def test_newkey_makes_an_encrypted_key_and_shows_only_the_address(monkeypatch, tmp_path):
+    try:
+        import eth_account                               # noqa: F401  (Pi 1 has it)
+    except ImportError:
+        return
+    from cryptography.fernet import Fernet
+    kf = tmp_path / "bot.key"
+    kf.write_bytes(Fernet.generate_key())
+    monkeypatch.setenv("BOT_FERNET_KEY_PATH", str(kf))
+    monkeypatch.setattr(scl, "AGENT_FILE", tmp_path / "hl_agent.enc")
+    addr = scl.new_agent()
+    assert addr.startswith("0x") and len(addr) == 42
+    import eth_account
+    key = scl._api_key("UNUSED")
+    assert eth_account.Account.from_key(key).address == addr
+    assert key not in (tmp_path / "hl_agent.enc").read_text()
+    assert oct((tmp_path / "hl_agent.enc").stat().st_mode)[-3:] == "600"
+    try:
+        scl.new_agent()
+        assert False, "must refuse to overwrite"
+    except RuntimeError:
+        pass
