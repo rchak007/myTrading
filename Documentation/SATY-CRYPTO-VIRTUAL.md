@@ -1,0 +1,66 @@
+# SATY Multiday on Hyperliquid — VIRTUAL (running notes)
+
+The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and paper),
+`saty_crypto_live.py` (real orders, OFF unless armed), `remote_ops.py` (the
+`crypto_saty` verb and the hourly start). Tests: `test_saty_crypto.py`.
+
+## What it is
+- **Mode:** Saty Multiday. Weekly ATR(14) levels on last week's close, read on a
+  **1-hour chart** (Videos 16 and 24). The crypto week runs from Monday 00:00 UTC, which is 4 PM PT Sunday
+  (our framing; Hyperliquid's daily bars start at 00:00 UTC). It uses all of the daily
+  history, because Wilder's ATR changes with a short history.
+- **Market:** the Hyperliquid **VIRTUAL perp** at 1x isolated (the market allows up to 5x).
+- **Entry:** a 1-hour close past the trigger (23.6%), with the Pivot Ribbon
+  stacked that way for 3 bars and price not already at 61.8%. The CALL side
+  opens a **long**; the PUT side opens a **short**. After an exit, it re-arms only once price closes back inside the box.
+- **Exits (THIRDS, the same as the SPX bots):** ⅓ at 50%, ⅓ at 61.8%, and the runner at ±1 ATR.
+  The only stop is a 1-hour close through the 48 EMA. **A new week** closes whatever is still open
+  at the first bar (our choice).
+- **Runs:** every hour, 24/7, at :03 past the hour, from the ops poller on Pi 1. A missed hour is
+  caught up the next hour.
+- **Paper:** $1,000 per trade, fees counted (0.045% per side), **funding not counted**.
+- **Live:** after each run, the Hyperliquid account is made to match the paper position.
+  - A NEW entry on the newest bar opens a position. An older entry is never chased.
+  - Each third is a reduce-only sale; the exit is a reduce-only close.
+  - Size: 95% of the **Perps** account value, capped at `max_usd` (default $600).
+  - A position the bot didn't open is left alone.
+
+## Where to look
+- Email subject: `[from SATY TRADING - VIRTUAL MULTIDAY LIVE|PAPER] week YYYY-Www`, one
+  thread per week, sent on an entry, a sale, an exit, new weekly levels or a live order.
+- Journal: SATY-BOT-JOURNAL, tab **CRYPTO VIRTUAL YYYY-MM**, with one row every hour, plus events and LIVE lines.
+- Verbs: `crypto_saty` (status), `crypto_saty check`, `tail_log satycrypto`.
+
+## Verbs (`crypto_saty <argument>`)
+| Argument | What it does |
+|---|---|
+| blank | status: paper position, closed P&L, live position, last log lines |
+| `check` | SDK, key, approval, Perps and Spot balance. **No order.** |
+| `live_on` / `live_off` | arm / disarm. `live_off` does not close a position. |
+| `flat` | close the live position now |
+| `max 600` | cap per trade in dollars |
+| `account 0x…` (or a bare address) | the Hyperliquid account; stored on Pi 1 only |
+| `keyenv bot` | sign with the Base VIRTUAL bot's own wallet key (from `.env`, as `bots/bot.py` does) |
+| `newkey` | instead: make a trade-only API wallet key ON Pi 1 and print only its address |
+| `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
+
+## Log
+- **2026-12-31 14:00 PT**: **LIVE ARMED.** `check`: the SDK (0.24.1) is installed, the key is the wallet's own
+  key (the Base bot's), and it decrypts OK. **The Perps account value was $0.00**, because the deposit
+  wasn't in Perps yet. Until it is, an entry stops with "too small" and sends no order.
+  Added the Spot USDC balance to `check`.
+- **2026-12-31**: the paper bot opened a SHORT at 0.28237 (16:00 UTC) before live was armed. Live
+  won't chase it, so the first live trade is the next NEW entry.
+- **2026-12-31**: built it. A replay of 2026-11-03 to 12-31 gave 10 closed paper trades and **+$246 on $1,000**.
+  Mostly shorts, while VIRTUAL fell from 0.60 to 0.28. Fills were idealized, with no funding.
+- **2026-12-31**: the user chose Multiday on the 1-hour chart, 1x long and short, and moved USDC from Base to
+  Hyperliquid through Arbitrum.
+
+## Open items
+- **The Base VIRTUAL bot (`bots/bot.py`) is still running** on the same wallet. A verb to switch it
+  off and sell its VIRTUAL to USDC is not built yet.
+- **The HYPE spot bot may be broken since 2026-11-08.** The repo's `hyperliquid.py` (the dashboard) has the
+  SDK's name, so `bots/bot.py` probably can't import the SDK. Not fixed; waiting on the user's OK.
+- Funding isn't in the P&L yet.
+- Not yet decided: carry over a position into the new week, instead of closing it?
+- Hyperliquid's terms restrict US persons (raised 2026-12-30; the user's decision).

@@ -321,6 +321,14 @@ def check(coin: str, state_dir: Path) -> list[str]:
                        "above")
         v = hl.account_value()
         out.append(f"Perps account value: ${v:,.2f} -> next trade ~${min(v * USE, float(cfg['max_usd'])):,.2f}")
+        try:
+            sp = {b["coin"]: float(b["total"]) for b in
+                  hl.info.spot_user_state(cfg["account"]).get("balances", [])}
+            out.append(f"Spot USDC: ${sp.get('USDC', 0):,.2f}"
+                       + (" -> move it to Perps (Transfer in the Hyperliquid app); the bot "
+                          "sizes from the Perps value" if sp.get("USDC", 0) > 1 and v < 1 else ""))
+        except Exception as e:                           # noqa: BLE001
+            out.append(f"Spot USDC: unknown ({type(e).__name__})")
         out.append(f"{coin} position now: {hl.position(coin)}")
     except Exception as e:                               # noqa: BLE001
         out.append(f"NOT READY: {type(e).__name__}: {e}")
