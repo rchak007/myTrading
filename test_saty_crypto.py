@@ -269,3 +269,12 @@ def test_newkey_makes_an_encrypted_key_and_shows_only_the_address(monkeypatch, t
         assert False, "must refuse to overwrite"
     except RuntimeError:
         pass
+
+
+def test_unified_account_sizes_from_spot_usdc():
+    class Info:
+        def user_state(self, a): return {"marginSummary": {"accountValue": "0.0"}}
+        def spot_user_state(self, a): return {"balances": [{"coin": "USDC", "total": "599.32", "hold": "0.0"}]}
+    hl = scl.HL.__new__(scl.HL)
+    hl.info, hl.account = Info(), "0x" + "0" * 40
+    assert hl.account_value() == 599.32

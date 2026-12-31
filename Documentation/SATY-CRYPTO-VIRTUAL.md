@@ -22,7 +22,7 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 - **Live:** after each run, the Hyperliquid account is made to match the paper position.
   - A NEW entry on the newest bar opens a position. An older entry is never chased.
   - Each third is a reduce-only sale; the exit is a reduce-only close.
-  - Size: 95% of the **Perps** account value, capped at `max_usd` (default $600).
+  - Size: 95% of the **Perps** account value (on a unified account, the free USDC), capped at `max_usd` (default $600).
   - A position the bot didn't open is left alone.
 
 ## Where to look
@@ -45,6 +45,9 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2026-12-31 14:15 PT**: the account is **unified**, with one USDC balance (the app shows it as "Avail. to Trade")
+  and no Spot/Perps split, so the perps value read $0. Fix: when the perps value is under $1,
+  the bot sizes from the free USDC. Next trade is about 95% of that, under the $600 cap.
 - **2026-12-31 14:00 PT**: **LIVE ARMED.** `check`: the SDK (0.24.1) is installed, the key is the wallet's own
   key (the Base bot's), and it decrypts OK. **The Perps account value was $0.00**, because the deposit
   wasn't in Perps yet. Until it is, an entry stops with "too small" and sends no order.

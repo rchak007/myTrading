@@ -145,7 +145,17 @@ class HL:
                            account_address=self.account)
 
     def account_value(self) -> float:
-        return float(self.info.user_state(self.account)["marginSummary"]["accountValue"])
+        """Perps account value; on a UNIFIED account (one balance, no Spot /
+        Perps split - the user's, 2026-12-31: 'Avail. to Trade 599.32' while
+        perps accountValue read 0) the USDC sits in the spot state, so use the
+        free USDC there."""
+        v = float(self.info.user_state(self.account)["marginSummary"]["accountValue"])
+        if v >= 1:
+            return v
+        for b in self.info.spot_user_state(self.account).get("balances", []):
+            if b.get("coin") == "USDC":
+                return float(b.get("total", 0)) - float(b.get("hold", 0) or 0)
+        return v
 
     def position(self, coin: str) -> float:
         """Signed size (+ long, - short), 0 if none."""
@@ -320,13 +330,12 @@ def check(coin: str, state_dir: Path) -> list[str]:
                        "the account that holds the USDC, authorize the API wallet address "
                        "above")
         v = hl.account_value()
-        out.append(f"Perps account value: ${v:,.2f} -> next trade ~${min(v * USE, float(cfg['max_usd'])):,.2f}")
+        out.append(f"Trading balance (perps value, or the USDC on a unified account): ${v:,.2f} "
+                   f"-> next trade ~${min(v * USE, float(cfg['max_usd'])):,.2f}")
         try:
             sp = {b["coin"]: float(b["total"]) for b in
                   hl.info.spot_user_state(cfg["account"]).get("balances", [])}
-            out.append(f"Spot USDC: ${sp.get('USDC', 0):,.2f}"
-                       + (" -> move it to Perps (Transfer in the Hyperliquid app); the bot "
-                          "sizes from the Perps value" if sp.get("USDC", 0) > 1 and v < 1 else ""))
+            out.append(f"Spot USDC: ${sp.get('USDC', 0):,.2f}")
         except Exception as e:                           # noqa: BLE001
             out.append(f"Spot USDC: unknown ({type(e).__name__})")
         out.append(f"{coin} position now: {hl.position(coin)}")
