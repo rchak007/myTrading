@@ -309,7 +309,10 @@ def check(coin: str, state_dir: Path) -> list[str]:
         out.append(f"API wallet key: decrypts OK (API wallet {hl.wallet.address})")
         role = hl.info.post("/info", {"type": "userRole", "user": hl.wallet.address})
         master = ((role or {}).get("data") or {}).get("user", "")
-        if role.get("role") == "agent" and master.lower() == cfg["account"].lower():
+        if hl.wallet.address.lower() == cfg["account"].lower():
+            out.append("key: the account's OWN wallet key (as the Base bot uses it) - "
+                       "OK for Hyperliquid, no API wallet needed")
+        elif role.get("role") == "agent" and master.lower() == cfg["account"].lower():
             out.append("API wallet: approved for this account")
         else:
             out.append(f"API wallet: NOT approved for this account (role {role.get('role')}, "
