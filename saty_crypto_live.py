@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""
+saty_crypto_live.py
+===================
+REAL Hyperliquid perp orders for the VIRTUAL Multiday bot (saty_crypto.py).
+User, 2026-12-31: "Can you make it live ? Also I'll control with how much USDC
+I give .. I'll start with $500 .. let's go live please".
+
+OFF UNLESS ARMED: the `live-armed` file in the bot's state folder, written by
+the verb `crypto_saty live_on`, removed by `crypto_saty live_off`.
+
+WHAT IT DOES - after each hourly paper run it makes the live account match
+the paper position (reconcile), never the other way round:
+  paper ENTERED on the newest bar, live flat  -> open 1x isolated, same side,
+      size = perps account value x 95%, capped at max_usd (config)
+  paper sold a third                          -> reduce-only close of a third
+  paper flat (stop / target / new week)       -> reduce-only close of the rest
+  paper entered on an OLDER bar (a missed run) -> no entry (never chase)
+  a live position this bot did not open       -> left alone, reported
+Orders are IOC (immediate-or-cancel) limits 5% through the mid, which is what
+the SDK's market_open / market_close send.
+
+CONFIG (Pi 1, NOT the repo - the repo is public):
+  ~/.config/myTrading/saty_crypto.json  {"account": "<Hyperliquid master
+  address>", "key_env": "<.env var holding the Fernet-encrypted API wallet
+  key>", "max_usd": 600}. Written by `crypto_saty account <address>`.
+  The API wallet key is decrypted with /etc/myTrading/bot.key, the same way
+  bots/bot.py does for HYPE. It is never printed.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONFIG = Path(os.getenv("SATY_CRYPTO_CONFIG",
+                        Path.home() / ".config" / "myTrading" / "saty_crypto.json"))
+DEFAULT_KEY_ENV = "HL_API_KEY_ENCRYPTED"
+DEFAULT_MAX_USD = 600.0
+USE = 0.95                       # of account value: leaves room for fees
+SLIPPAGE = 0.05
+
+
+def armed(state_dir: Path) -> bool:
+    return (state_dir / "live-armed").exists()
+
+
+def load_config() -> dict:
+    try:
+        c = json.loads(CONFIG.read_text())
+    except (OSError, ValueError):
+        c = {}
+    c.setdefault("key_env", DEFAULT_KEY_ENV)
+    c.setdefault("max_usd", DEFAULT_MAX_USD)
+    return c
+
+
+def save_config(c: dict):
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(c, indent=1))
+
+
+def short(addr: str) -> str:
+    return f"...{addr[-4:]}" if addr else "(none)"
+
+
+# ── the SDK (the repo's own hyperliquid.py has the same name) ──────────────
+def _sdk():
+    mod = sys.modules.get("hyperliquid")
+    if mod is not None and not hasattr(mod, "__path__"):
+        del sys.modules["hyperliquid"]                   # our dashboard module
+    saved = sys.path[:]
+    sys.path[:] = [p for p in sys.path
+                   if Path(p or ".").resolve() != HERE]
+    try:
+        from hyperliquid.info import Info
+        from hyperliquid.exchange import Exchange
+        from hyperliquid.utils import constants
+    finally:
+        sys.path[:] = saved
+    return Info, Exchange, constants
+
+
+def _api_key(key_env: str) -> str:
+    from cryptography.fernet import Fernet
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(HERE / ".env")
+    except ImportError:
+        pass
+    enc = (os.getenv(key_env) or "").strip()
+    if not enc:
+        raise RuntimeError(f".env var {key_env} is empty or missing")
+    kp = os.getenv("BOT_FERNET_KEY_PATH", "/etc/myTrading/bot.key")
+    if not os.path.exists(kp):
+        kp = os.getenv("JUPBOT_FERNET_KEY_PATH", "/etc/myTrading/jupbot.key")
+    with open(kp, "rb") as f:
+        return Fernet(f.read().strip()).decrypt(enc.encode()).decode().strip()
+
+
+class HL:
+    """Real client. Tests pass a fake with the same four methods."""
+
+    def __init__(self, cfg: dict):
+        if not cfg.get("account"):
+            raise RuntimeError("no account set: crypto_saty account <address>")
+        import eth_account
+        Info, Exchange, constants = _sdk()
+        self.wallet = eth_account.Account.from_key(_api_key(cfg["key_env"]))
+        self.account = cfg["account"]
+        self.info = Info(constants.MAINNET_API_URL, skip_ws=True)
+        self.ex = Exchange(self.wallet, constants.MAINNET_API_URL,
+                           account_address=self.account)
+
+    def account_value(self) -> float:
+        return float(self.info.user_state(self.account)["marginSummary"]["accountValue"])
+
+    def position(self, coin: str) -> float:
+        """Signed size (+ long, - short), 0 if none."""
+        for p in self.info.user_state(self.account).get("assetPositions", []):
+            if p["position"]["coin"] == coin:
+                return float(p["position"]["szi"])
+        return 0.0
+
+    def open(self, coin: str, is_buy: bool, sz: float):
+        self.ex.update_leverage(1, coin, is_cross=False)
+        return self.ex.market_open(coin, is_buy, sz, slippage=SLIPPAGE)
+
+    def close(self, coin: str, sz: float | None = None):
+        return self.ex.market_close(coin, sz=sz, slippage=SLIPPAGE)
+
+    def sz_decimals(self, coin: str) -> int:
+        for a in self.info.meta()["universe"]:
+            if a["name"] == coin:
+                return int(a["szDecimals"])
+        raise RuntimeError(f"{coin} is not a Hyperliquid perp")
+
+
+def _filled(resp) -> tuple[bool, str]:
+    """(ok, text) from an order response."""
+    try:
+        if resp.get("status") != "ok":
+            return False, str(resp)[:300]
+        st = resp["response"]["data"]["statuses"][0]
+        if "filled" in st:
+            f = st["filled"]
+            return True, f"filled {f.get('totalSz')} at {f.get('avgPx')}"
+        return False, str(st)[:300]
+    except Exception:                                    # noqa: BLE001
+        return False, str(resp)[:300]
+
+
+def _floor(x: float, dec: int) -> float:
+    m = 10 ** dec
+    return math.floor(x * m) / m
+
+
+# ── reconcile ──────────────────────────────────────────────────────────────
+def load_live(state_dir: Path) -> dict:
+    try:
+        return json.loads((state_dir / "live.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_live(state_dir: Path, lt: dict):
+    tmp = state_dir / "live.tmp"
+    tmp.write_text(json.dumps(lt, indent=1))
+    tmp.replace(state_dir / "live.json")
+
+
+def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Path,
+              cfg: dict, log=print) -> list[str]:
+    """Make the live account follow the paper position. Returns plain-text
+    lines for the email / log. Never raises."""
+    out: list[str] = []
+    try:
+        lt = load_live(state_dir)
+        op = lt.get("open")
+        pos = paper.get("pos")
+        live = hl.position(coin)
+
+        if op and live == 0:
+            out.append(f"LIVE: the {op['side']} is no longer on Hyperliquid (closed by hand "
+                       "or liquidated); the bot forgets it")
+            lt["open"] = op = None
+        elif not op and live != 0:
+            out.append(f"LIVE: Hyperliquid has a {coin} position ({live}) this bot did not "
+                       "open: left alone, no new entries until it is gone")
+            save_live(state_dir, lt)
+            return out
+
+        # paper flat, or a different paper trade -> close what is left
+        if op and (pos is None or pos["at"] != op["at"]):
+            ok, txt = _filled(hl.close(coin))
+            out.append(f"LIVE EXIT {op['side']}: reduce-only close of the rest: {txt}")
+            if ok:
+                lt.setdefault("closed", []).append(dict(op, out=newest_bar, how=txt))
+                lt["open"] = op = None
+            else:
+                out.append("LIVE: the close did NOT fill - it is retried next hour; "
+                           "crypto_saty flat closes it now")
+
+        # paper sold thirds -> sell the same thirds
+        if op and pos and pos["at"] == op["at"]:
+            want_sold = 3 - pos["left"]
+            while op["sold"] < want_sold:
+                ok, txt = _filled(hl.close(coin, op["unit"]))
+                out.append(f"LIVE SOLD 1/3 of the {op['side']}: {txt}")
+                if not ok:
+                    out.append("LIVE: that sale did NOT fill - retried next hour")
+                    break
+                op["sold"] += 1
+
+        # fresh paper entry on the newest bar -> open
+        if pos and not op and pos["at"] == newest_bar:
+            if hl.position(coin) != 0:
+                out.append("LIVE: not entering, Hyperliquid still shows a position")
+            else:
+                value = hl.account_value()
+                usd = min(value * USE, float(cfg.get("max_usd", DEFAULT_MAX_USD)))
+                px = pos["entry"]
+                dec = hl.sz_decimals(coin)
+                sz = _floor(usd / px, dec)
+                unit = _floor(sz / 3, dec)
+                if usd < 30 or unit <= 0:
+                    out.append(f"LIVE: account value ${value:,.2f} is too small to trade "
+                               "(is the USDC in the Perps balance?)")
+                else:
+                    ok, txt = _filled(hl.open(coin, pos["side"] == "LONG", sz))
+                    out.append(f"LIVE ENTRY {pos['side']} 1x {sz} {coin} (~${sz * px:,.0f} "
+                               f"of ${value:,.2f}): {txt}")
+                    if ok:
+                        lt["open"] = op = {"side": pos["side"], "at": pos["at"], "sz": sz,
+                                           "unit": unit, "sold": 0}
+        elif pos and not op and pos["at"] != newest_bar and not lt.get("skipped") == pos["at"]:
+            out.append(f"LIVE: the paper {pos['side']} entered on an older bar "
+                       f"({pos['at'][:16]} UTC); live does not chase it")
+            lt["skipped"] = pos["at"]
+        save_live(state_dir, lt)
+    except Exception as e:                               # noqa: BLE001
+        out.append(f"LIVE ERROR: {type(e).__name__}: {e}")
+    for line in out:
+        log(line)
+    return out
+
+
+def flat(coin: str, hl, state_dir: Path) -> str:
+    """Close any live position now (the verb crypto_saty flat)."""
+    lt = load_live(state_dir)
+    if hl.position(coin) == 0:
+        lt["open"] = None
+        save_live(state_dir, lt)
+        return f"no live {coin} position"
+    ok, txt = _filled(hl.close(coin))
+    if ok:
+        lt["open"] = None
+    save_live(state_dir, lt)
+    return f"close {coin}: {txt}"
+
+
+def check(coin: str, state_dir: Path) -> list[str]:
+    """Everything needed for live, without placing an order."""
+    cfg = load_config()
+    out = [f"armed: {'YES' if armed(state_dir) else 'no'}",
+           f"account: {short(cfg.get('account', ''))}  key var: {cfg['key_env']}  "
+           f"max per trade: ${float(cfg['max_usd']):,.0f}"]
+    try:
+        _sdk()
+        out.append("SDK: installed")
+    except ImportError:
+        out.append("SDK: MISSING -> pip_upgrade hyperliquid-python-sdk")
+        return out
+    try:
+        hl = HL(cfg)
+        out.append(f"API wallet key: decrypts OK (API wallet {short(hl.wallet.address)})")
+        role = hl.info.post("/info", {"type": "userRole", "user": hl.wallet.address})
+        master = ((role or {}).get("data") or {}).get("user", "")
+        if role.get("role") == "agent" and master.lower() == cfg["account"].lower():
+            out.append("API wallet: approved for this account")
+        else:
+            out.append(f"API wallet: NOT approved for this account (role {role.get('role')}, "
+                       f"master {short(master)}). Create one at app.hyperliquid.xyz/API "
+                       "while connected with the account that holds the USDC")
+        v = hl.account_value()
+        out.append(f"Perps account value: ${v:,.2f} -> next trade ~${min(v * USE, float(cfg['max_usd'])):,.2f}")
+        out.append(f"{coin} position now: {hl.position(coin)}")
+    except Exception as e:                               # noqa: BLE001
+        out.append(f"NOT READY: {type(e).__name__}: {e}")
+    return out
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")

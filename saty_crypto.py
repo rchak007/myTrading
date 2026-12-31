@@ -2,13 +2,15 @@
 """
 saty_crypto.py
 ==============
-Saty ATR Levels, MULTIDAY mode, on a Hyperliquid perp - PAPER ONLY.
+Saty ATR Levels, MULTIDAY mode, on a Hyperliquid perp. Paper here; live in
+saty_crypto_live.py (OFF unless armed).
 
 User, 2026-12-31: "Ok let's do multi day with 1 hr chart" for VIRTUAL-USDC on
 Hyperliquid, "both 1X long or short", "Replace PUT to short 1x & Call to long
 1x, & take profit at each fib level". Later a verb switches the Base VIRTUAL
-bot (bots/bot.py) over to this one; until then THIS FILE PLACES NO ORDERS. It
-reads Hyperliquid's PUBLIC candles (no key, no account).
+bot (bots/bot.py) over to this one. THIS FILE PLACES NO ORDERS: it reads
+Hyperliquid's PUBLIC candles. Real orders are saty_crypto_live.py, OFF unless
+armed (crypto_saty live_on); it copies the paper position after each run.
 
 THE RULES (Saty Multiday = weekly ATR on a 1-hour chart, V16/V24; the crypto
 clock and the one-for-one mapping are OUR FRAMING):
@@ -213,7 +215,7 @@ def _levels_text(lv: dict) -> str:
 
 # ── one run ────────────────────────────────────────────────────────────────
 def run(now: datetime | None = None, post=_post, journal=None, mail=None,
-        log=print) -> list[dict]:
+        log=print, live=None) -> list[dict]:
     now = now or datetime.now(UTC)
     if (STATE_DIR / "disabled").exists():
         log("OFF (crypto_saty on to start)")
@@ -251,11 +253,24 @@ def run(now: datetime | None = None, post=_post, journal=None, mail=None,
             _journal_event(journal, e)
         out += ev
     save_state(s)
+    live_lines: list[str] = []
+    import saty_crypto_live as scl
+    if scl.armed(STATE_DIR):
+        try:
+            hl = live or scl.HL(scl.load_config())
+            live_lines = scl.reconcile(s, hourly[-1]["t"].isoformat(), COIN, hl,
+                                       STATE_DIR, scl.load_config(), log=log)
+        except Exception as e:                           # noqa: BLE001
+            live_lines = [f"LIVE ERROR: {type(e).__name__}: {e}"]
+            log(live_lines[0])
+        for line in live_lines:
+            if journal is not None:
+                journal.row(tab(), _row(hourly[-1]["t"], "LIVE", detail=line))
     if journal is not None:
         n = journal.flush()
         log(f"journal: {n} rows")
-    if out and mail is not None:
-        mail(s, out)
+    if (out or live_lines) and mail is not None:
+        mail(s, out, live_lines)
     log(f"done: {len(new)} bar(s), {len(out)} event(s), position "
         f"{(s.get('pos') or {}).get('side', 'none')}")
     return out
@@ -290,8 +305,10 @@ def _journal_event(j, e):
                           e.get("units", ""), e.get("pnl", ""), e["text"]))
 
 
-def send_mail(s: dict, events: list[dict]):
+def send_mail(s: dict, events: list[dict], live_lines: list[str] | None = None):
     import saty_mail
+    import saty_crypto_live as scl
+    is_live = scl.armed(STATE_DIR)
     wk = s.get("week", "")
     first = s.get("thread_week") != wk
     if first:
@@ -302,12 +319,16 @@ def send_mail(s: dict, events: list[dict]):
              for e in events]
     done = s.get("closed", [])
     wk_pnl = sum(c["pnl"] for c in done if week_key(datetime.fromisoformat(c["at"])) == wk)
+    if live_lines:
+        lines += [""] + live_lines
     lines += ["", f"Closed this week: {sum(1 for c in done if week_key(datetime.fromisoformat(c['at'])) == wk)}"
               f" trade(s), P&L ${wk_pnl:,.2f} (fees in, funding not counted)",
               f"All closed paper trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}",
-              "", "PAPER ONLY: no orders. Saty Multiday (weekly ATR, 1-hour chart) on "
-              f"Hyperliquid {COIN} perp, 1x ${NOTIONAL:,.0f}."]
-    saty_mail.send(f"[from SATY TRADING - {COIN} MULTIDAY PAPER] week {wk}",
+              "", ("LIVE: real 1x orders on Hyperliquid follow the paper trade (sized by the "
+                   "perps account value). " if is_live else "PAPER ONLY: no orders. ")
+              + f"Saty Multiday (weekly ATR, 1-hour chart) on Hyperliquid {COIN} perp; "
+              f"paper P&L on 1x ${NOTIONAL:,.0f}."]
+    saty_mail.send(f"[from SATY TRADING - {COIN} MULTIDAY {'LIVE' if is_live else 'PAPER'}] week {wk}",
                    "\n".join(lines), thread_id=s["thread"], first=first)
     save_state(s)
 

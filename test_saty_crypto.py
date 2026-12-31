@@ -133,3 +133,107 @@ def test_verb_is_documented():
     import remote_ops as ro
     assert "crypto_saty" in ro.PY_VERBS
     assert any(d[0] == "crypto_saty" for d in ro.VERB_DOCS)
+
+
+# ── live (saty_crypto_live.py) with a fake Hyperliquid ──────────────────────
+import saty_crypto_live as scl
+
+OK = {"status": "ok", "response": {"data": {"statuses": [{"filled": {"totalSz": "1", "avgPx": "1"}}]}}}
+
+
+class FakeHL:
+    def __init__(self, value=500.0, fill=True):
+        self.value, self.pos, self.calls, self.fill = value, 0.0, [], fill
+
+    def account_value(self): return self.value
+    def position(self, coin): return self.pos
+    def sz_decimals(self, coin): return 1
+
+    def open(self, coin, is_buy, sz):
+        self.calls.append(("open", is_buy, sz))
+        if not self.fill:
+            return {"status": "ok", "response": {"data": {"statuses": [{"error": "no"}]}}}
+        self.pos = sz if is_buy else -sz
+        return OK
+
+    def close(self, coin, sz=None):
+        self.calls.append(("close", sz))
+        if not self.fill:
+            return {"status": "err"}
+        if sz is None:
+            self.pos = 0.0
+        else:
+            self.pos += -sz if self.pos > 0 else sz
+        return OK
+
+
+def _paper(side="SHORT", left=3, at="2026-12-31T16:00:00+00:00", entry=0.25):
+    return {"pos": {"side": side, "entry": entry, "at": at, "left": left}}
+
+
+def test_live_entry_sized_by_account_value_and_capped(tmp_path):
+    hl = FakeHL(value=500)
+    scl.reconcile(_paper(), "2026-12-31T16:00:00+00:00", "VIRTUAL", hl, tmp_path, {"max_usd": 600})
+    kind, is_buy, sz = hl.calls[0]
+    assert kind == "open" and not is_buy and sz == 1900.0        # 475 / 0.25
+    hl2 = FakeHL(value=5000)
+    (tmp_path / "b").mkdir()
+    scl.reconcile(_paper(), "2026-12-31T16:00:00+00:00", "VIRTUAL", hl2, tmp_path / "b", {"max_usd": 600})
+    assert hl2.calls[0][2] == 2400.0                             # capped at $600
+
+
+def test_live_thirds_then_exit(tmp_path):
+    hl = FakeHL(value=500)
+    at = "2026-12-31T16:00:00+00:00"
+    scl.reconcile(_paper(), at, "VIRTUAL", hl, tmp_path, {})
+    scl.reconcile(_paper(left=2), "2026-12-31T17:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    scl.reconcile(_paper(left=1), "2026-12-31T18:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls[1:] == [("close", 633.3), ("close", 633.3)]
+    scl.reconcile({"pos": None}, "2026-12-31T19:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls[-1] == ("close", None) and hl.pos == 0
+    assert scl.load_live(tmp_path)["open"] is None
+
+
+def test_live_never_chases_an_old_entry(tmp_path):
+    hl = FakeHL()
+    lines = scl.reconcile(_paper(), "2026-12-31T20:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls == [] and "does not chase" in lines[0]
+
+
+def test_live_leaves_a_foreign_position_alone(tmp_path):
+    hl = FakeHL()
+    hl.pos = 100.0
+    lines = scl.reconcile(_paper(), "2026-12-31T16:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls == [] and "did not" in lines[0]
+
+
+def test_live_unfilled_entry_is_not_recorded(tmp_path):
+    hl = FakeHL(fill=False)
+    scl.reconcile(_paper(), "2026-12-31T16:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert scl.load_live(tmp_path).get("open") is None
+
+
+def test_live_too_small_account(tmp_path):
+    hl = FakeHL(value=10)
+    lines = scl.reconcile(_paper(), "2026-12-31T16:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls == [] and "too small" in lines[0]
+
+
+def test_run_only_trades_live_when_armed(monkeypatch, tmp_path):
+    monkeypatch.setattr(c, "STATE_DIR", tmp_path)
+    called = []
+    monkeypatch.setattr(scl, "reconcile", lambda *a, **k: called.append(1) or [])
+    now = datetime(2026, 12, 31, 17, 5, tzinfo=UTC)
+
+    def post(body):
+        iv = body["req"]["interval"]
+        step = 3600 if iv == "1h" else 86400
+        n = 300 if iv == "1h" else 800
+        end = int(now.timestamp()) // step * step
+        return [{"t": (end - (n - k) * step) * 1000, "T": (end - (n - k - 1) * step) * 1000 - 1,
+                 "o": "1", "h": "1.01", "l": "0.99", "c": "1"} for k in range(n)]
+    c.run(now, post=post, log=lambda m: None, live=FakeHL())
+    assert called == []
+    (tmp_path / "live-armed").write_text("armed")
+    c.run(now.replace(hour=18), post=post, log=lambda m: None, live=FakeHL())
+    assert called == [1]

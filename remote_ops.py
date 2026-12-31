@@ -180,7 +180,9 @@ def _status(_):
 # cell into arbitrary code execution on the machine holding the brokerage
 # credentials: a typo'd or hostile name is a package install. These are the
 # market-data libraries that actually rot, and nothing else.
-PIP_OK = {"yfinance", "curl_cffi", "requests", "pandas", "gspread"}
+# hyperliquid-python-sdk (2026-12-31): the VIRTUAL live bot's order client.
+PIP_OK = {"yfinance", "curl_cffi", "requests", "pandas", "gspread",
+          "hyperliquid-python-sdk"}
 
 
 def _pip_upgrade(arg):
@@ -1279,7 +1281,51 @@ def saty_crypto_autostart(now=None) -> None:
 
 def _crypto_saty(arg: str) -> tuple[int, str]:
     import json as _json
-    a = (arg or "status").strip().lower()
+    import re as _re
+    toks = (arg or "status").split()
+    a = toks[0].lower()
+    if a in ("account", "max", "keyenv", "check", "live_on", "live_off", "flat"):
+        import saty_crypto_live as scl
+        cfg = scl.load_config()
+        if a == "account":
+            if len(toks) != 2 or not _re.fullmatch(r"0x[0-9a-fA-F]{40}", toks[1]):
+                return 2, "crypto_saty account <0x... Hyperliquid master address>"
+            cfg["account"] = toks[1]
+            scl.save_config(cfg)
+            return 0, f"account set ({scl.short(toks[1])}). Next: crypto_saty check"
+        if a == "max":
+            try:
+                cfg["max_usd"] = float(toks[1])
+            except (IndexError, ValueError):
+                return 2, "crypto_saty max <dollars per trade>, e.g. crypto_saty max 600"
+            scl.save_config(cfg)
+            return 0, f"max per trade ${cfg['max_usd']:,.0f} (the trade is the smaller of this and 95% of the perps account value)"
+        if a == "keyenv":
+            if len(toks) != 2 or not _re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", toks[1]):
+                return 2, "crypto_saty keyenv <NAME of the .env var with the encrypted API key>"
+            cfg["key_env"] = toks[1]
+            scl.save_config(cfg)
+            return 0, f"key var {toks[1]}. Next: crypto_saty check"
+        if a == "check":
+            return 0, "\n".join(scl.check("VIRTUAL", SATY_CRYPTO_DIR))
+        if a == "live_on":
+            lines = scl.check("VIRTUAL", SATY_CRYPTO_DIR)
+            bad = [x for x in lines if "NOT" in x or "MISSING" in x]
+            if bad:
+                return 1, "NOT armed:\n" + "\n".join(lines)
+            SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
+            (SATY_CRYPTO_DIR / "live-armed").write_text("armed\n")
+            return 0, ("VIRTUAL LIVE ARMED: from the next hourly run, a NEW paper entry "
+                       "opens a real 1x position. Off: crypto_saty live_off\n" + "\n".join(lines))
+        if a == "live_off":
+            (SATY_CRYPTO_DIR / "live-armed").unlink(missing_ok=True)
+            return 0, ("VIRTUAL live OFF: no new orders. An open live position is NOT closed "
+                       "by this - crypto_saty flat closes it.")
+        if a == "flat":
+            try:
+                return 0, scl.flat("VIRTUAL", scl.HL(cfg), SATY_CRYPTO_DIR)
+            except Exception as e:                       # noqa: BLE001
+                return 1, f"flat failed: {type(e).__name__}: {e}"
     if a == "off":
         SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
         (SATY_CRYPTO_DIR / "disabled").write_text("off\n")
@@ -1290,7 +1336,8 @@ def _crypto_saty(arg: str) -> tuple[int, str]:
     if a == "run":
         return _saty_crypto_launch("manual")
     if a != "status":
-        return 2, "crypto_saty takes status (blank), run, off or on"
+        return 2, ("crypto_saty takes status (blank), run, off, on, check, live_on, live_off, "
+                   "flat, account <address>, max <dollars>, keyenv <NAME>")
     out = [f"VIRTUAL Multiday PAPER bot - enabled: "
            f"{'no' if (SATY_CRYPTO_DIR / 'disabled').exists() else 'yes'}"]
     try:
@@ -1302,7 +1349,15 @@ def _crypto_saty(arg: str) -> tuple[int, str]:
     out.append(f"open: {p['side']} at {p['entry']} since {p['at']}, {p['left']}/3 left, "
                f"realized ${p['realized']:.2f}" if p else "open: none")
     done = st.get("closed", [])
-    out.append(f"closed trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}")
+    out.append(f"closed paper trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}")
+    try:
+        lt = _json.loads((SATY_CRYPTO_DIR / "live.json").read_text())
+    except (OSError, ValueError):
+        lt = {}
+    lo = lt.get("open")
+    out.append(f"LIVE: {'ARMED' if (SATY_CRYPTO_DIR / 'live-armed').exists() else 'off'}; "
+               + (f"open {lo['side']} {lo['sz']}, {lo['sold']}/3 sold" if lo else "no live position")
+               + f"; live trades closed: {len(lt.get('closed', []))}")
     for c in done[-5:]:
         out.append(f"  {c['side']} {c['at'][:16]} -> {c['out'][:16]} {c['how']}: ${c['pnl']}")
     try:
@@ -2092,7 +2147,7 @@ VERB_DOCS = [
     ("ls", "repo | jobs | bots", "ls  jobs", "Directory listing for one of the three repos."),
     ("locks", "—", "locks", "What is holding each flock, and for how long. A stale lock makes every later run exit SILENTLY — `flock -n` is quiet by design."),
     ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
-    ("pip_upgrade", "package name", "pip_upgrade  yfinance", "Upgrade one allowlisted library in the venv (yfinance, curl_cffi, requests, pandas, gspread). Shows the version before and after."),
+    ("pip_upgrade", "package name", "pip_upgrade  yfinance", "Upgrade one allowlisted library in the venv (yfinance, curl_cffi, requests, pandas, gspread, hyperliquid-python-sdk). Shows the version before and after."),
 
     ("token_status", "—", "token_status", "Schwab token state and days remaining."),
     ("auth_url", "—", "auth_url", "Start a Schwab re-auth. ⏱ THE CODE DIES ~30s AFTER YOU TAP APPROVE — add the auth_code row with column B EMPTY first, then approve, then paste."),
@@ -2111,7 +2166,7 @@ VERB_DOCS = [
     ("saty_live_off", "—", "saty_live_off", "Stop live SPY option entries on the 3-min bot. Contracts already held are still sold by the bot's exits while it runs."),
     ("saty_live_flat", "—", "saty_live_flat", "Tell the 3-min bot you sold today's live SPY option yourself, so it won't try to sell it. It closes the live trade on its next tick (P&L shows 'not known'). Use only after you've really sold it. The bot also checks the real position before every sell, so this just makes it tidy."),
     ("saty_live_status", "—", "saty_live_status","Is live SPY option trading armed, and the last 3 days' live trades (contract, fill, held, P&L, working order, any HALT)."),
-    ("crypto_saty", "blank (status), run, off or on", "crypto_saty", "VIRTUAL Multiday PAPER bot on Hyperliquid (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side, $1,000 paper; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. Runs itself every hour 24/7 (:03). NO ORDERS. blank = status (open trade, closed P&L, last log lines); run = one run now; off / on = stop / resume the hourly runs. Log: tail_log satycrypto. Journal: CRYPTO VIRTUAL tab in SATY-BOT-JOURNAL."),
+    ("crypto_saty", "blank (status), run, off, on, check, live_on, live_off, flat, account <address>, max <dollars>, keyenv <NAME>", "crypto_saty  check", "VIRTUAL Multiday bot on Hyperliquid (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. Runs itself every hour 24/7 (:03); paper P&L on $1,000. blank = status; run = one run now; off / on = stop / resume the hourly runs. LIVE (saty_crypto_live.py, OFF unless armed): account <address> = the Hyperliquid account holding the USDC (stored on Pi 1 only); keyenv <NAME> = the .env var with its encrypted API wallet key (default HL_API_KEY_ENCRYPTED); max <dollars> = cap per trade (default 600); check = SDK, key, API wallet approval, perps balance - no order; live_on = arm (only if check passes): a NEW paper entry opens a real 1x isolated position sized 95% of the perps account value, thirds and exits follow the paper bot; live_off = no new orders (keeps an open position); flat = close the live position now. Log: tail_log satycrypto. Journal: CRYPTO VIRTUAL tab in SATY-BOT-JOURNAL."),
     ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",
