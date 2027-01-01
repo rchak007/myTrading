@@ -28,6 +28,8 @@
 | [googleDriveSheetsAccess-9-14-26.md](system/googleDriveSheetsAccess-9-14-26.md) | Service accounts, Drive shares, and the traps in both |
 | [WALL-STREET-LEVEL-STOCK-ANALYSIS.md](research/WALL-STREET-LEVEL-STOCK-ANALYSIS.md) | The analysis framework behind the signals |
 | [integrationsGuide-3-30-26.md](system/integrationsGuide-3-30-26.md) | Notion, Streamlit and other outbound integrations |
+| [SATY-CRYPTO-SETUP.md](SATY/SATY-CRYPTO-SETUP.md) | Step by step: set up, arm, watch and stop a Saty Multiday crypto bot on Hyperliquid perps (VIRTUAL, BTC, ETH, ZEC) |
+| [SATY-CRYPTO-HYPERLIQUID.md](SATY/SATY-CRYPTO-HYPERLIQUID.md) | **Living document.** How those bots trade, plus a dated log of every change and the open items |
 
 ---
 

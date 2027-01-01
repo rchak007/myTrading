@@ -1,5 +1,6 @@
 # SATY Multiday on Hyperliquid — VIRTUAL, BTC, ETH, ZEC (running notes)
 
+**Setting up a coin, step by step:** [SATY-CRYPTO-SETUP.md](SATY-CRYPTO-SETUP.md).
 The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and paper),
 `saty_crypto_live.py` (real orders, OFF unless armed), `remote_ops.py` (the
 `crypto_saty` verb and the hourly start). Tests: `test_saty_crypto.py`.
@@ -45,6 +46,10 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2026-12-31 18:10 PT**: **ZEC set up**: account, key, and `check` all OK (own wallet key, SDK, balance). **Not armed yet.**
+  A ZEC long was opened BY HAND before the bot was armed. The bot treats it as not its own, so it is left
+  alone and no new ZEC entries happen until it is closed. An `adopt` argument was offered so the bot could
+  manage it; that needs the user's yes. The docs moved to `Documentation/SATY/`, with a setup guide added.
 - **2026-12-31 PT**: **ZEC added** (the Hyperliquid ZEC perp allows up to 10x; the bot uses 1x). It uses its own account, and the key
   is the ZEC bot's `.env` wallet key, found by `crypto_saty find`. Setup: `ZEC <address>`, `ZEC keyenv bot`, `ZEC check`,
   `ZEC live_on`. Log: `satyzec`. Journal tab: `CRYPTO ZEC …`. The weekly levels compute (prev close 795.15, ATR 232.7).
