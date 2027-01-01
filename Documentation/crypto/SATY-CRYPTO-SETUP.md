@@ -1,6 +1,6 @@
 # Setting up a Saty Multiday crypto bot on Hyperliquid (step by step)
 
-How the bots trade, plus the dated log of changes: [SATY-CRYPTO-HYPERLIQUID.md](SATY-CRYPTO-HYPERLIQUID.md).
+How the bots trade, plus the dated log of changes: [SATY-CRYPTO-HYPERLIQUID.md](SATY-CRYPTO-HYPERLIQUID.md). Hyperliquid details: [HYPERLIQUID.md](HYPERLIQUID.md).
 Code: `saty_crypto.py` (rules and paper), `saty_crypto_live.py` (real orders), `remote_ops.py`
 (the `crypto_saty` verb). Coins supported now: **VIRTUAL, BTC, ETH, ZEC**.
 
