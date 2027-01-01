@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """test_saty_crypto.py — VIRTUAL Multiday paper bot rules, with made-up bars."""
+import json
 from datetime import datetime, timedelta, timezone
 
 import saty_crypto as c
@@ -363,3 +364,116 @@ def test_adopt_refused(tmp_path):
     ok, msg = scl.adopt("ZEC", hl, tmp_path, _paper("LONG"))
     assert not ok and "SHORT" in msg                                         # wrong side
     assert scl.load_live(tmp_path).get("open") is None and hl.calls == []
+
+
+# ── live P&L, the one combined email, the trades sheet ─────────────────────
+def _okfill(sz, px):
+    return {"status": "ok", "response": {"data": {"statuses": [
+        {"filled": {"totalSz": str(sz), "avgPx": str(px)}}]}}}
+
+
+class PxHL(FakeHL):
+    """FakeHL that fills at a set price."""
+    px = 0.25
+
+    def open(self, coin, is_buy, sz):
+        super().open(coin, is_buy, sz)
+        return _okfill(sz, self.px)
+
+    def close(self, coin, sz=None):
+        q = abs(self.pos) if sz is None else sz
+        super().close(coin, sz)
+        return _okfill(q, self.px)
+
+
+def test_live_pnl_from_real_fills(tmp_path):
+    hl = PxHL()
+    scl.reconcile(_paper(), "2026-12-31T16:00:00+00:00", "VIRTUAL", hl, tmp_path, {"max_usd": 600})
+    hl.px = 0.20                                     # short: price falls = profit
+    scl.reconcile(_paper(left=2), "2026-12-31T17:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    lines = scl.reconcile({"pos": None}, "2026-12-31T18:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    c = scl.load_live(tmp_path)["closed"][-1]
+    # 1900 short at 0.25, all out at 0.20: +95 gross, fees 0.045% of 475 + 380
+    assert c["entry_px"] == 0.25 and c["exit_px"] == 0.2
+    assert c["pnl"] == round(95 - 0.00045 * (475 + 380), 2)
+    assert any("LIVE P&L" in x for x in lines)
+    assert not any("paper" in x for x in lines)
+
+
+def test_digest_one_email_all_live_coins(tmp_path):
+    import saty_crypto as sc
+    for coin, px in (("ZEC", 1020.0), ("VIRTUAL", 0.28)):
+        d = tmp_path / f"saty-crypto-{coin.lower()}"
+        d.mkdir()
+        (d / "live-armed").write_text("armed")
+        (d / "state.json").write_text(json.dumps({"week": "2026-W53", "last_close": px,
+                                                  "lv": {"trigger_up": 1, "trigger_dn": 0.5,
+                                                         "full_up": 2, "full_dn": 0.1}}))
+        (d / "live.json").write_text(json.dumps({"closed": [
+            {"side": "LONG", "at": "2026-12-29T16:00:00+00:00", "out": "2026-12-31T04:00:00+00:00",
+             "pnl": 12.5, "sz": 0.5, "entry_px": 863}]}))
+    (tmp_path / "saty-crypto-zec" / "outbox.json").write_text(json.dumps([
+        {"t": "2026-12-31T04:00:00+00:00", "kind": "EXIT", "text": "+1 ATR target: sold the last 1/3"}]))
+    sent = []
+    now = datetime(2026, 12, 31, 5, 8, tzinfo=sc.UTC)          # 9 PM PT: not the daily hour
+    ok = sc.digest(now, send=lambda *a, **k: sent.append((a, k)) or True, base=tmp_path,
+                   coins=("VIRTUAL", "ZEC", "BTC"), log=lambda *_: None)
+    assert ok and len(sent) == 1
+    (subject, text), kw = sent[0]
+    assert "CRYPTO LIVE" in subject and "ZEC" in kw["html"] and "VIRTUAL" in kw["html"]
+    assert "+$25.00" in kw["html"] or "$+25.00" in kw["html"]  # total of both coins
+    assert "paper" not in text.lower()
+    assert not (tmp_path / "saty-crypto-zec" / "outbox.json").exists()
+    # no news and not the daily hour -> nothing
+    assert not sc.digest(now, send=lambda *a, **k: sent.append(1) or True, base=tmp_path,
+                         coins=("VIRTUAL", "ZEC"), log=lambda *_: None)
+    # 6 AM PT -> the daily summary, once
+    morning = datetime(2026, 12, 31, 14, 8, tzinfo=sc.UTC)
+    assert sc.digest(morning, send=lambda *a, **k: True, base=tmp_path, coins=("ZEC",),
+                     log=lambda *_: None)
+    assert not sc.digest(morning, send=lambda *a, **k: True, base=tmp_path, coins=("ZEC",),
+                         log=lambda *_: None)
+
+
+def test_trades_rows(tmp_path):
+    import saty_trades as stx
+    z = tmp_path / "saty-crypto-zec"
+    z.mkdir()
+    (z / "live-armed").write_text("armed")
+    (z / "state.json").write_text(json.dumps({"closed": [
+        {"side": "LONG", "entry": 1, "at": "2026-12-29T16:00:00+00:00",
+         "out": "2026-12-30T16:00:00+00:00", "how": "x", "pnl": 5}]}))
+    (z / "live.json").write_text(json.dumps({"closed": [
+        {"side": "LONG", "at": "2026-12-29T16:00:00+00:00", "out": "2026-12-31T04:00:00+00:00",
+         "sz": 0.5, "entry_px": 863.0, "exit_px": 950.0, "pnl": 43.1, "how": "filled"}]}))
+    b = tmp_path / "saty-crypto-btc"
+    b.mkdir()
+    (b / "state.json").write_text(json.dumps({"closed": [
+        {"side": "SHORT", "entry": 1, "at": "2026-12-29T16:00:00+00:00",
+         "out": "2026-12-30T16:00:00+00:00", "how": "x", "pnl": -3}]}))
+    live = stx.crypto_live_rows(tmp_path)
+    paper = stx.crypto_paper_rows(tmp_path)
+    assert [r[1] for r in live] == ["ZEC"] and live[0][7] == 43.1 and live[0][8] == "Win"
+    assert [r[1] for r in paper] == ["BTC"]          # an armed coin is never paper
+    for name, bot in (("saty", "10m"), ("saty-3m", "3m"), ("saty-3m-prep", "3m+Prep"),
+                      ("saty-3m-wr", "WR"), ("saty-3m-tw10", "TW")):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "trades.csv").write_text("date,side,strike,contracts,entry,exit,pnl,why\n"
+                                      "2026-12-30,CALL,6900,2,3.1,4.2,220,target\n")
+        assert stx.bot_label(name) == bot
+    (tmp_path / "saty-3m" / "live-2026-12-30.json").write_text(json.dumps({"open": None, "trades": [
+        {"side": "CALL", "symbol": "SPY x", "strike": 690, "want": 3, "fill": 1.0,
+         "sold": [{"qty": 3, "px": 2.0}], "pnl": 300.0, "opened": "2026-12-30T10:00:00"}]}))
+    assert {r[1] for r in stx.odte_paper_rows(tmp_path)} == {"10m", "3m", "3m+Prep", "WR", "TW"}
+    lr = stx.odte_live_rows(tmp_path)
+    assert lr[0][5] == 3 and lr[0][7] == 2.0 and lr[0][8] == 300.0
+    lay, n = stx.layout("0dte", "PAPER")
+    assert "Total P&L" in lay["A2:J2"][0] and any("BY BOT" in str(v) for v in lay.values())
+    assert stx.with_month([["2026-12-30", "x"]])[0][-1] == "2026-12"
+
+
+def test_trades_verb_documented():
+    import remote_ops as ro
+    assert "saty_trades" in ro.PY_VERBS
+    assert any(d[0] == "saty_trades" for d in ro.VERB_DOCS)

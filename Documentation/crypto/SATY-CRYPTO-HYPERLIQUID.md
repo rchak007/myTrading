@@ -19,7 +19,8 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
   at the first bar (our choice).
 - **Runs:** every hour, 24/7, at :03 past the hour, from the ops poller on Pi 1. A missed hour is
   caught up the next hour.
-- **Paper:** $1,000 per trade, fees counted (0.045% per side), **funding not counted**.
+- **The bot's signal** (what `saty_crypto.py` computes each hour) decides the trades. For a coin that
+  isn't armed, it is only tracked, on $1,000 a trade. Fees are counted (0.045% per side); **funding is not**.
 - **Live:** after each run, the Hyperliquid account is made to match the paper position.
   - A NEW entry on the newest bar opens a position. An older entry is never chased.
   - Each third is a reduce-only sale; the exit is a reduce-only close.
@@ -27,8 +28,10 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
   - A position the bot didn't open is left alone.
 
 ## Where to look
-- Email subject: `[from SATY TRADING - VIRTUAL MULTIDAY LIVE|PAPER] week YYYY-Www`, one
-  thread per week, sent on an entry, a sale, an exit, new weekly levels or a live order.
+- **Email:** ONE for all coins, `[from SATY TRADING - CRYPTO LIVE] week YYYY-Www`, one thread per week.
+  It is sent when a live coin has news, and as a 6 AM PT daily summary (the log is `tail_log satymail`).
+- **Trades and P&L:** the Google Sheet SATY-CRYPTO-TRADES. The LIVE tab holds the real trades; the PAPER tab
+  holds the coins that aren't live. It is rewritten every hour at :10 (`saty_trades`).
 - Journal: SATY-BOT-JOURNAL, tab **CRYPTO VIRTUAL YYYY-MM**, with one row every hour, plus events and LIVE lines.
 - Verbs: `crypto_saty` (status), `crypto_saty check`, `tail_log satycrypto`.
 
@@ -47,6 +50,16 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2026-12-31 PT**: **One email, live P&L and a trades sheet.**
+  - **ONE combined HTML email** for all the live coins replaces the per-coin emails. Its subject is
+    `[from SATY TRADING - CRYPTO LIVE] week YYYY-Www`, in one thread per week. It has a table per coin
+    (price, live position, the bot's signal, this week's levels, week P&L and all live P&L), plus a total
+    and "What happened". It is sent at :08 past the hour when a live coin had news, and every morning at 6 AM PT
+    as a summary. Coins that aren't live get one grey line.
+  - **Live P&L comes from the real fills:** the entry and each exit's average price from Hyperliquid, fees in,
+    funding not counted. `crypto_saty ZEC` shows the LIVE P&L.
+  - **No "paper" wording for armed coins:** the email, status, live lines and `adopt` all say "bot signal".
+  - **SATY-CRYPTO-TRADES** (Google Sheet): see `saty_trades` in [SATY-CRYPTO-SETUP.md](SATY-CRYPTO-SETUP.md).
 - **2026-12-31 PT**: **`adopt` added** (`crypto_saty ZEC adopt`). It hands a position opened by hand to the bot
   without placing an order, and only if the paper bot holds the same side. From then on the bot sells the thirds
   paper still has left and closes the rest on the paper exit. It refuses if paper is flat or on the other side.

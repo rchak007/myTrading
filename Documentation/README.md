@@ -28,6 +28,7 @@
 | [googleDriveSheetsAccess-9-14-26.md](system/googleDriveSheetsAccess-9-14-26.md) | Service accounts, Drive shares, and the traps in both |
 | [WALL-STREET-LEVEL-STOCK-ANALYSIS.md](research/WALL-STREET-LEVEL-STOCK-ANALYSIS.md) | The analysis framework behind the signals |
 | [integrationsGuide-3-30-26.md](system/integrationsGuide-3-30-26.md) | Notion, Streamlit and other outbound integrations |
+| `saty_trades` (verb) | **Every closed SATY trade in Google Sheets:** SATY-CRYPTO-TRADES and SATY-0DTE-TRADES, each with a LIVE and a PAPER tab, summaries by coin / bot and monthly totals. Setup: [crypto/SATY-CRYPTO-SETUP.md](crypto/SATY-CRYPTO-SETUP.md) step 7 (the same for 0dte) |
 | **[crypto/](crypto/README.md)** | **Crypto, kept separate:** [HYPERLIQUID.md](crypto/HYPERLIQUID.md) (how we use Hyperliquid), [SATY-CRYPTO-SETUP.md](crypto/SATY-CRYPTO-SETUP.md) (step-by-step setup), [SATY-CRYPTO-HYPERLIQUID.md](crypto/SATY-CRYPTO-HYPERLIQUID.md) (living rules, change log and open items) |
 
 ---

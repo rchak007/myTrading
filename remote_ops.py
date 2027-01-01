@@ -124,6 +124,8 @@ LOGS = {
     "satybtc": STATE_DIR / "saty-crypto-btc" / "run.log",          # saty_crypto.py BTC
     "satyeth": STATE_DIR / "saty-crypto-eth" / "run.log",          # saty_crypto.py ETH
     "satyzec": STATE_DIR / "saty-crypto-zec" / "run.log",          # saty_crypto.py ZEC
+    "satymail": STATE_DIR / "saty-crypto-digest.log",             # the one crypto email
+    "satytrades": STATE_DIR / "saty-trades.log",                  # saty_trades.py sync
 }
 
 # Directories you may pass to ls. Same rule: key in, path out.
@@ -371,6 +373,9 @@ PY_VERBS = {
     "saty_mail_to": (True,  False),
     # SATY-BOT-JOURNAL's sheet ID, kept only on Pi 1 (saty_journal.py).
     "saty_journal_id": (True, False),
+    # SATY-CRYPTO-TRADES / SATY-0DTE-TRADES: every closed trade + summaries
+    # (saty_trades.py). Writes only those two sheets; places no order.
+    "saty_trades": (False, False),
     # The overnight / pre-market read (saty_premarket.py), on demand.
     "saty_premarket": (False, False),
     "saty_start":   (False, False),
@@ -992,6 +997,42 @@ SATY_MAX_LAUNCHES = 30               # per day; a crash loop must not run foreve
 SATY_BARS = (10, 3, "tw", "wr", "prep")
 
 
+def _saty_trades(arg: str):
+    """saty_trades [crypto|0dte <sheet link or ID>] | sync | blank (status)."""
+    import re
+    import saty_trades as stx
+    toks = (arg or "").split()
+    if toks and toks[0].lower() in stx.BOOKS and len(toks) == 2:
+        m = (re.search(r"/d/([A-Za-z0-9_-]{20,})", toks[1])
+             or re.fullmatch(r"([A-Za-z0-9_-]{20,})", toks[1]))
+        if not m:
+            return 2, "give the sheet's link or its ID (the part between /d/ and /edit)"
+        book = toks[0].lower()
+        stx.save_id(book, m.group(1))
+        lines = stx.sync()
+        bad = [x for x in lines if stx.BOOKS[book] in x and "failed" in x]
+        return (1 if bad else 0), (f"{stx.BOOKS[book]} saved on Pi 1. First sync:\n"
+                                   + "\n".join(lines)
+                                   + ("\nIs the sheet shared (Editor) with the same service "
+                                      "account as SATY-BOT-JOURNAL?" if bad else ""))
+    if toks[:1] == ["sync"]:
+        lines = stx.sync()
+        return (1 if any("failed" in x for x in lines) else 0), "\n".join(lines)
+    if toks:
+        return 2, ("saty_trades crypto <link> | saty_trades 0dte <link> | saty_trades sync | "
+                   "saty_trades (status)")
+    ids = stx.load_ids()
+    out = [f"{name}: {'set' if ids.get(b) else 'NOT set (saty_trades ' + b + ' <link>)'}"
+           for b, name in stx.BOOKS.items()]
+    for k, fn in stx.ROWS.items():
+        rows = fn()
+        i = stx.TABS[k][1].index("P&L $")
+        pnl = sum(r[i] for r in rows if isinstance(r[i], (int, float)))
+        out.append(f"  {stx.BOOKS[k[0]]} {k[1]}: {len(rows)} closed trade(s), ${pnl:,.2f}")
+    out.append("Synced every hour at :10 (tail_log satytrades).")
+    return 0, "\n".join(out)
+
+
 def _saty_journal_id(arg: str):
     """Save SATY-BOT-JOURNAL's sheet ID on Pi 1 and prove the bots can open it.
     Takes the ID or the whole link. The repo is public, so the ID lives only
@@ -1297,6 +1338,47 @@ def saty_crypto_autostart(now=None) -> None:
             print(f"saty crypto {coin} autostart skipped: {type(e).__name__}: {e}")
 
 
+def _hourly_job(name: str, minute: int, argv: list[str], log_name: str, now=None,
+                timeout: int = 300) -> bool:
+    """Start `argv` (a repo script) once per hour from :`minute`. Detached."""
+    import shutil
+    import subprocess as sp
+    from datetime import datetime as _dt
+    now = now or _dt.now()
+    if now.minute < minute or not (REPO / argv[0]).exists():
+        return False
+    for tool in ("setsid", "timeout"):
+        if not shutil.which(tool):
+            return False
+    mark = STATE_DIR / f"{name}-last-hour"
+    hour = now.strftime("%Y-%m-%d %H")
+    try:
+        if mark.read_text().strip() == hour:
+            return False
+    except OSError:
+        pass
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    mark.write_text(hour)
+    fh = (STATE_DIR / log_name).open("a", buffering=1)
+    fh.write(f"\n--- auto {hour} ---\n")
+    sp.Popen(["setsid", "--fork", "timeout", str(timeout),
+              str(REPO / ".venv" / "bin" / "python"), "-u", *argv],
+             cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh, stderr=sp.STDOUT,
+             start_new_session=True)
+    return True
+
+
+def saty_hourly_extras(now=None) -> None:
+    """:08 the ONE combined crypto email (after the :03 coin runs); :10 the
+    trades sheets (SATY-CRYPTO-TRADES, SATY-0DTE-TRADES) from Pi 1's files."""
+    for job in (("saty-crypto-digest", 8, ["saty_crypto.py", "--digest"], "saty-crypto-digest.log"),
+                ("saty-trades", 10, ["saty_trades.py", "sync"], "saty-trades.log")):
+        try:
+            _hourly_job(*job, now=now)
+        except Exception as e:                           # noqa: BLE001
+            print(f"{job[0]} skipped: {type(e).__name__}: {e}")
+
+
 def _crypto_status(coin: str) -> list[str]:
     import json as _json
     d = _crypto_dir(coin)
@@ -1309,20 +1391,28 @@ def _crypto_status(coin: str) -> list[str]:
         st = {}
     out.append(f"week {st.get('week', '-')}, last 1-hour bar {st.get('last_bar', '-')} (UTC)")
     p = st.get("pos")
-    out.append(f"paper open: {p['side']} at {p['entry']} since {p['at'][:16]}, {p['left']}/3 left, "
-               f"realized ${p['realized']:.2f}" if p else "paper open: none")
-    done = st.get("closed", [])
-    out.append(f"closed paper trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}")
+    live_on = (d / "live-armed").exists()
+    word = "signal" if live_on else "paper"
+    out.append(f"bot {word}: {p['side']} from {p['entry']} since {p['at'][:16]} UTC, "
+               f"{p['left']}/3 left" if p else f"bot {word}: flat (no trade)")
     try:
         lt = _json.loads((d / "live.json").read_text())
     except (OSError, ValueError):
         lt = {}
     lo = lt.get("open")
-    out.append("live: " + (f"open {lo['side']} {lo['sz']}, {lo['sold']}/3 sold" if lo else
-                           "no live position")
-               + f"; live trades closed: {len(lt.get('closed', []))}")
-    for c in done[-3:]:
-        out.append(f"  {c['side']} {c['at'][:16]} -> {c['out'][:16]} {c['how']}: ${c['pnl']}")
+    closed = [c for c in lt.get("closed", []) if c.get("pnl") is not None]
+    out.append("LIVE position: " + (f"{lo['side']} {lo['sz']}, {lo['sold']}/3 sold" if lo else
+                                    "none")
+               + f"; LIVE closed trades: {len(closed)}, P&L "
+               f"${sum(c['pnl'] for c in closed):,.2f} (fees in)")
+    if not live_on:
+        done = st.get("closed", [])
+        out.append(f"paper closed trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}")
+        for c in done[-3:]:
+            out.append(f"  {c['side']} {c['at'][:16]} -> {c['out'][:16]} {c['how']}: ${c['pnl']}")
+    for c in closed[-3:]:
+        out.append(f"  LIVE {c['side']} {str(c.get('opened') or c['at'])[:16]} -> "
+                   f"{str(c.get('out'))[:16]}: ${c['pnl']:+,.2f}")
     return out
 
 
@@ -1416,7 +1506,7 @@ def _crypto_saty(arg: str) -> tuple[int, str]:
                 return 1, "NOT armed:\n" + "\n".join(lines)
             d.mkdir(parents=True, exist_ok=True)
             (d / "live-armed").write_text("armed\n")
-            return 0, (f"{coin} LIVE ARMED: from the next hourly run, a NEW paper entry "
+            return 0, (f"{coin} LIVE ARMED: from the next hourly run, a NEW bot signal "
                        f"opens a real 1x position. Off: {name} live_off\n" + "\n".join(lines))
         if a == "live_off":
             (d / "live-armed").unlink(missing_ok=True)
@@ -1603,6 +1693,8 @@ def _run_saty(verb: str, arg: str) -> tuple[int, str]:
                    + "\n  ".join(emails))
     if verb == "saty_journal_id":
         return _saty_journal_id(arg)
+    if verb == "saty_trades":
+        return _saty_trades(arg)
     if verb == "saty_premarket":
         return _saty_premarket_launch("verb")
     if verb.startswith("saty_live_"):
@@ -2237,7 +2329,7 @@ VERB_DOCS = [
     ("svc_log", "—", "svc_log", "Last 80 journal lines for the bot service. Can time out if the box is busy."),
     ("ls", "repo | jobs | bots", "ls  jobs", "Directory listing for one of the three repos."),
     ("locks", "—", "locks", "What is holding each flock, and for how long. A stale lock makes every later run exit SILENTLY — `flock -n` is quiet by design."),
-    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto | satybtc | satyeth | satyzec", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
+    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto | satybtc | satyeth | satyzec | satymail | satytrades", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
     ("pip_upgrade", "package name", "pip_upgrade  yfinance", "Upgrade one allowlisted library in the venv (yfinance, curl_cffi, requests, pandas, gspread, hyperliquid-python-sdk). Shows the version before and after."),
 
     ("token_status", "—", "token_status", "Schwab token state and days remaining."),
@@ -2257,7 +2349,7 @@ VERB_DOCS = [
     ("saty_live_off", "—", "saty_live_off", "Stop live SPY option entries on the 3-min bot. Contracts already held are still sold by the bot's exits while it runs."),
     ("saty_live_flat", "—", "saty_live_flat", "Tell the 3-min bot you sold today's live SPY option yourself, so it won't try to sell it. It closes the live trade on its next tick (P&L shows 'not known'). Use only after you've really sold it. The bot also checks the real position before every sell, so this just makes it tidy."),
     ("saty_live_status", "—", "saty_live_status","Is live SPY option trading armed, and the last 3 days' live trades (contract, fill, held, P&L, working order, any HALT)."),
-    ("crypto_saty", "[VIRTUAL|BTC|ETH|ZEC] then blank (status), run, off, on, check, newkey, live_on, live_off, flat, adopt, account <address>, max <dollars>, keyenv <NAME> or keyenv bot [ASSET], find <address>", "crypto_saty  ZEC adopt", "Saty Multiday bots on Hyperliquid perps, one per coin (VIRTUAL, BTC, ETH, ZEC), each with its OWN Hyperliquid account (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. All run themselves every hour 24/7 (:03); paper P&L on $1,000 each. Put the coin first (no coin = VIRTUAL); a completely blank argument = the status of all of them. run = one run now; off / on = stop / resume the hourly runs. LIVE (saty_crypto_live.py, OFF unless armed, per coin): account <address> (or the bare address) = the Hyperliquid account holding that coin's USDC (stored on Pi 1 only); keyenv bot [ASSET] = sign with that bots/bot.py row's own wallet key (wallet_env in bot_registry.json; ASSET defaults to the coin) - the account must be that wallet; keyenv <NAME> = a .env var with an encrypted key; newkey = make a trade-only API wallet key ON Pi 1 and print only its public address to authorize at app.hyperliquid.xyz/API (newkey force replaces it); max <dollars> = cap per trade (default 600); find <address> = which .env wallet key on Pi 1 belongs to that address (names only, never a key); check = SDK, key, approval, balances - no order; live_on = arm (only if check passes): a NEW paper entry opens a real 1x isolated position sized 95% of the trading balance (perps value, or the free USDC on a unified account); live_off = no new orders (keeps an open position); flat = close the live position now; adopt = hand a position you opened BY HAND to the bot (no order placed; only if the paper bot holds the same side - it then sells the thirds paper has left and closes on the paper exit; a manual position is otherwise left alone and blocks new entries). Logs: tail_log satycrypto | satybtc | satyeth | satyzec. Journal: CRYPTO <COIN> tabs in SATY-BOT-JOURNAL."),
+    ("crypto_saty", "[VIRTUAL|BTC|ETH|ZEC] then blank (status), run, off, on, check, newkey, live_on, live_off, flat, adopt, account <address>, max <dollars>, keyenv <NAME> or keyenv bot [ASSET], find <address>", "crypto_saty  ZEC adopt", "Saty Multiday bots on Hyperliquid perps, one per coin (VIRTUAL, BTC, ETH, ZEC), each with its OWN Hyperliquid account (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. All run themselves every hour 24/7 (:03). A coin that is not armed only tracks its signal ($1,000 paper P&L); an armed coin trades it for real. Put the coin first (no coin = VIRTUAL); a completely blank argument = the status of all of them. run = one run now; off / on = stop / resume the hourly runs. LIVE (saty_crypto_live.py, OFF unless armed, per coin): account <address> (or the bare address) = the Hyperliquid account holding that coin's USDC (stored on Pi 1 only); keyenv bot [ASSET] = sign with that bots/bot.py row's own wallet key (wallet_env in bot_registry.json; ASSET defaults to the coin) - the account must be that wallet; keyenv <NAME> = a .env var with an encrypted key; newkey = make a trade-only API wallet key ON Pi 1 and print only its public address to authorize at app.hyperliquid.xyz/API (newkey force replaces it); max <dollars> = cap per trade (default 600); find <address> = which .env wallet key on Pi 1 belongs to that address (names only, never a key); check = SDK, key, approval, balances - no order; live_on = arm (only if check passes): a NEW signal opens a real 1x isolated position sized 95% of the trading balance (perps value, or the free USDC on a unified account); live_off = no new orders (keeps an open position); flat = close the live position now; adopt = hand a position you opened BY HAND to the bot (no order placed; only if the bot's signal is on the same side - it then sells the thirds left and closes on the signal's exit; a manual position is otherwise left alone and blocks new entries). Logs: tail_log satycrypto | satybtc | satyeth | satyzec. Journal: CRYPTO <COIN> tabs in SATY-BOT-JOURNAL. One combined email for all coins (see saty_crypto.py digest); every closed trade goes to SATY-CRYPTO-TRADES (saty_trades)."),
     ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",
@@ -2317,6 +2409,7 @@ VERB_DOCS = [
     ("wakeup_claude", "—", "wakeup_claude", "Wake the Claude Code sessions on PI 2 (restart any that stopped, re-enable Remote Control). Pi 1 only stamps the row 'handed to Pi 2'; within ~2 min Pi 2 runs ~/start-claude-sessions.sh and EMAILS the per-session result — it cannot write here. Rows older than 30 min are ignored."),
     ("saty_mail_to", "emails, comma-separated", "saty_mail_to  you@gmail.com, friend@gmail.com", "Who gets the SPX 0DTE paper-bot emails. REPLACES the list. Stored only on Pi 1 (the repo is public). Only SATY emails go to these addresses, never account or token alerts."),
     ("saty_premarket", "—", "saty_premarket", "The overnight / pre-market read now (saty_premarket.py; it also runs by itself weekdays at 5:15 and 6:15 AM PT). Reads /ES futures bars (live all night), SPY history bars and the SPY 24H samples, says how far each one reaches, converts the overnight high / low to SPX, places the pre-market on today's ATR levels and writes Saty's two-sided plan (log only). Writes SATY-BOT-JOURNAL: NIGHT YYYY-MM (one row per hour per source, OHLC in its own price and SPX points; each hour once) and PRE YYYY-MM (the read and plan). No email. Read-only, no orders."),
+    ("saty_trades", "blank (status) | crypto <sheet link> | 0dte <sheet link> | sync", "saty_trades  crypto https://docs.google.com/spreadsheets/d/<ID>/edit", "Every closed SATY trade in two Google Sheets with summaries, like the CC-CSP tab (saty_trades.py): SATY-CRYPTO-TRADES (LIVE = real Hyperliquid trades with real fills, fees in; PAPER = coins not armed) and SATY-0DTE-TRADES (LIVE = real SPY options from the 3-min bot; PAPER = all paper bots, Bot column 10m / 3m / TW / WR / 3m+Prep). Each tab: totals, win %, this / last month, a table by coin or bot, monthly totals. You make each sheet in Drive and share it (Editor) with the same service account as SATY-BOT-JOURNAL; crypto <link> / 0dte <link> saves the ID on Pi 1 only and syncs at once. Rows are rewritten from Pi 1's trade files every hour at :10 - don't type in rows 7+. sync = now. Places no order. Log: tail_log satytrades."),
     ("saty_journal_id", "the SATY-BOT-JOURNAL link (or its ID)", "saty_journal_id  https://docs.google.com/spreadsheets/d/<ID>/edit", "Where the SATY bots write their day for later study (saty_journal.py): one tab per bot per month (10m / 3m / TW / WR / LIVE YYYY-MM) plus DAYS YYYY-MM. Key events only: each emailed step, a checkpoint every 30 min, each ATR level the day reaches, every trade, a day summary. Saves the ID only on Pi 1 (public repo) and checks the bots can open the sheet. Writes nothing to the sheet itself."),
     ("saty_status", "blank, 10, 3, tw, wr or prep", "saty_status", "SPX 0DTE paper bots (10-min, 3-min, tw = Time Warp 3m/10m, wr = Wave Rider, prep = 3m+Prep; add 10, 3, tw, wr or prep for one): running or not, ON/OFF, how many recipients, today's phase, the last 4 steps, how far emails got, the last mail log lines and which Gmail login file Pi 1 found (path and yes/no only)."),
     ("saty_replay", "blank, 3 or 10; optional YYYY-MM-DD", "saty_replay  3 2026-12-10", "Replay a session (default today, 3-min) through the SATY bot's rules on Schwab's own SPX bars and EMAIL it to the SATY list: every step, the bar-by-bar file, and any paper trade it would have taken. Option prices are ESTIMATES (no historical option quotes exist); SPX levels and times are exact. Schwab keeps about 10 days of 1-minute bars. Places nothing."),
@@ -2478,6 +2571,7 @@ def main() -> int:
         saty_premarket_autostart()
         saty_autostart()
         saty_crypto_autostart()
+        saty_hourly_extras()
 
     ws = open_sheet()
 

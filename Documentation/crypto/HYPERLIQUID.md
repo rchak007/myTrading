@@ -44,7 +44,7 @@ Setup steps: [SATY-CRYPTO-SETUP.md](SATY-CRYPTO-SETUP.md). How the Saty bots tra
   `saty_crypto_live._sdk()` works around it by taking the repo folder off `sys.path` while importing.
   `bots/bot.py` has no such workaround, which is why the HYPE spot bot may be broken. It's not fixed yet, pending the user's OK.
 
-## How live trading follows paper
+## How live trading follows the bot's signal
 Each hour, after the paper bot processes the new bar, `reconcile()` makes the account match paper:
 1. If paper has a **new entry on the newest bar** and the account is flat, it opens the same side.
    The size is split into 3 units. An older entry is never chased.
@@ -56,6 +56,12 @@ Each hour, after the paper bot processes the new bar, `reconcile()` makes the ac
 6. It never raises an error that could stop the paper bot. Problems go to the log, email and journal as LIVE lines.
 
 State per coin on Pi 1: `saty-crypto-<coin>/` (paper `state.json`, `live.json`, `live-armed`, `disabled`, `run.log`).
+
+## Live P&L
+Each order's fill (size and average price) is kept in `live.json`. When a trade closes,
+P&L = Σ (exit − entry) × size (the sign flips for a short) − 0.045% of every fill's value. Funding is not included.
+It shows in `crypto_saty <COIN>`, in the combined email, and in SATY-CRYPTO-TRADES (LIVE tab).
+A position closed by hand in the app is recorded with no P&L, because its price isn't known to the bot.
 
 ## Costs and risks
 - **Fees:** 0.045% per side (taker), counted in paper P&L.

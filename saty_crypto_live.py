@@ -9,13 +9,13 @@ I give .. I'll start with $500 .. let's go live please".
 OFF UNLESS ARMED: the `live-armed` file in the bot's state folder, written by
 the verb `crypto_saty live_on`, removed by `crypto_saty live_off`.
 
-WHAT IT DOES - after each hourly paper run it makes the live account match
-the paper position (reconcile), never the other way round:
-  paper ENTERED on the newest bar, live flat  -> open 1x isolated, same side,
+WHAT IT DOES - after each hourly run it makes the live account match the
+bot's signal position (reconcile), never the other way round:
+  signal ENTERED on the newest bar, live flat -> open 1x isolated, same side,
       size = perps account value x 95%, capped at max_usd (config)
-  paper sold a third                          -> reduce-only close of a third
-  paper flat (stop / target / new week)       -> reduce-only close of the rest
-  paper entered on an OLDER bar (a missed run) -> no entry (never chase)
+  signal sold a third                         -> reduce-only close of a third
+  signal flat (stop / target / new week)      -> reduce-only close of the rest
+  signal entered on an OLDER bar (missed run) -> no entry (never chase)
   a live position this bot did not open       -> left alone, reported
 Orders are IOC (immediate-or-cancel) limits 5% through the mid, which is what
 the SDK's market_open / market_close send.
@@ -46,7 +46,8 @@ DEFAULT_KEY_ENV = "HL_API_KEY_ENCRYPTED"
 # trade but cannot withdraw. Used before the .env var when it exists.
 AGENT_FILE = Path(os.getenv("SATY_CRYPTO_AGENT_FILE", CONFIG.parent / "hl_agent.enc"))
 DEFAULT_MAX_USD = 600.0
-USE = 0.95                       # of account value: leaves room for fees
+USE = 0.95                          # of account value: leaves room for fees
+FEE = 0.00045                       # Hyperliquid taker fee per side
 SLIPPAGE = 0.05
 
 
@@ -210,6 +211,13 @@ class HL:
                 return float(p["position"]["szi"])
         return 0.0
 
+    def entry_px(self, coin: str) -> float | None:
+        """Hyperliquid's average entry price of the open position."""
+        for p in self.info.user_state(self.account).get("assetPositions", []):
+            if p["position"]["coin"] == coin and p["position"].get("entryPx"):
+                return float(p["position"]["entryPx"])
+        return None
+
     def open(self, coin: str, is_buy: bool, sz: float):
         self.ex.update_leverage(1, coin, is_cross=False)
         return self.ex.market_open(coin, is_buy, sz, slippage=SLIPPAGE)
@@ -238,6 +246,40 @@ def _filled(resp) -> tuple[bool, str]:
         return False, str(resp)[:300]
 
 
+def _fill(resp) -> tuple[float, float | None]:
+    """(size, average price) actually filled; (0, None) if unknown."""
+    try:
+        f = resp["response"]["data"]["statuses"][0]["filled"]
+        return abs(float(f["totalSz"])), float(f["avgPx"])
+    except Exception:                                    # noqa: BLE001
+        return 0.0, None
+
+
+def _note_exit(op: dict, resp, sz_hint: float | None = None):
+    sz, px = _fill(resp)
+    if px is not None:
+        op.setdefault("exits", []).append([sz or (sz_hint or 0), px])
+
+
+def closed_record(op: dict, out: str | None, how: str) -> dict:
+    """The closed live trade with its real P&L (fees in, funding not), or
+    pnl None when a price is missing (closed by hand on Hyperliquid)."""
+    rec = dict(op, out=out, how=how)
+    e = op.get("entry_px")
+    ex = op.get("exits") or []
+    got = sum(z for z, _ in ex)
+    if e and ex and got >= 0.999 * float(op.get("sz") or 0):
+        sign = 1 if op["side"] == "LONG" else -1
+        gross = sum((px - e) * z * sign for z, px in ex)
+        fees = FEE * (e * got + sum(px * z for z, px in ex))
+        rec["exit_px"] = round(sum(px * z for z, px in ex) / got, 6)
+        rec["pnl"] = round(gross - fees, 2)
+        rec["fees"] = round(fees, 2)
+    else:
+        rec["pnl"] = None
+    return rec
+
+
 def _floor(x: float, dec: int) -> float:
     m = 10 ** dec
     return math.floor(x * m) / m
@@ -259,7 +301,7 @@ def save_live(state_dir: Path, lt: dict):
 
 def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Path,
               cfg: dict, log=print) -> list[str]:
-    """Make the live account follow the paper position. Returns plain-text
+    """Make the live account follow the bot's signal position. Returns plain-text
     lines for the email / log. Never raises."""
     out: list[str] = []
     try:
@@ -271,37 +313,47 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
         if op and live == 0:
             out.append(f"LIVE: the {op['side']} is no longer on Hyperliquid (closed by hand "
                        "or liquidated); the bot forgets it")
+            lt.setdefault("closed", []).append(
+                closed_record(op, newest_bar, "closed on Hyperliquid by hand (or liquidated)"))
             lt["open"] = op = None
         elif not op and live != 0:
             out.append(f"LIVE: Hyperliquid has a {coin} position ({live}) this bot did not "
                        "open: left alone, no new entries until it is gone "
-                       f"(crypto_saty {coin} adopt hands it to the bot if paper holds that side)")
+                       f"(crypto_saty {coin} adopt hands it to the bot when its signal is on that side)")
             save_live(state_dir, lt)
             return out
 
-        # paper flat, or a different paper trade -> close what is left
+        # the signal is flat, or on a different trade -> close what is left
         if op and (pos is None or pos["at"] != op["at"]):
-            ok, txt = _filled(hl.close(coin))
+            resp = hl.close(coin)
+            ok, txt = _filled(resp)
             out.append(f"LIVE EXIT {op['side']}: reduce-only close of the rest: {txt}")
             if ok:
-                lt.setdefault("closed", []).append(dict(op, out=newest_bar, how=txt))
+                _note_exit(op, resp, op["sz"] - sum(z for z, _ in op.get("exits", [])))
+                rec = closed_record(op, newest_bar, txt)
+                lt.setdefault("closed", []).append(rec)
+                if rec.get("pnl") is not None:
+                    out.append(f"LIVE P&L on this {op['side']}: ${rec['pnl']:+,.2f} (fees in)")
                 lt["open"] = op = None
             else:
                 out.append("LIVE: the close did NOT fill - it is retried next hour; "
                            "crypto_saty flat closes it now")
 
-        # paper sold thirds -> sell the same thirds
+        # the signal sold thirds -> sell the same thirds
         if op and pos and pos["at"] == op["at"]:
             want_sold = 3 - pos["left"]
             while op["sold"] < want_sold:
-                ok, txt = _filled(hl.close(coin, op["unit"]))
+                resp = hl.close(coin, op["unit"])
+                ok, txt = _filled(resp)
                 out.append(f"LIVE SOLD 1/3 of the {op['side']}: {txt}")
+                if ok:
+                    _note_exit(op, resp, op["unit"])
                 if not ok:
                     out.append("LIVE: that sale did NOT fill - retried next hour")
                     break
                 op["sold"] += 1
 
-        # fresh paper entry on the newest bar -> open
+        # a fresh signal entry on the newest bar -> open
         if pos and not op and pos["at"] == newest_bar:
             if hl.position(coin) != 0:
                 out.append("LIVE: not entering, Hyperliquid still shows a position")
@@ -316,15 +368,18 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
                     out.append(f"LIVE: account value ${value:,.2f} is too small to trade "
                                "(is the USDC in the Perps balance?)")
                 else:
-                    ok, txt = _filled(hl.open(coin, pos["side"] == "LONG", sz))
+                    resp = hl.open(coin, pos["side"] == "LONG", sz)
+                    ok, txt = _filled(resp)
                     out.append(f"LIVE ENTRY {pos['side']} 1x {sz} {coin} (~${sz * px:,.0f} "
                                f"of ${value:,.2f}): {txt}")
                     if ok:
-                        lt["open"] = op = {"side": pos["side"], "at": pos["at"], "sz": sz,
-                                           "unit": unit, "sold": 0}
+                        fz, fpx = _fill(resp)
+                        lt["open"] = op = {"side": pos["side"], "at": pos["at"], "sz": fz or sz,
+                                           "unit": unit, "sold": 0, "entry_px": fpx or px,
+                                           "opened": newest_bar}
         elif pos and not op and pos["at"] != newest_bar and not lt.get("skipped") == pos["at"]:
-            out.append(f"LIVE: the paper {pos['side']} entered on an older bar "
-                       f"({pos['at'][:16]} UTC); live does not chase it")
+            out.append(f"LIVE: the bot's {pos['side']} signal came on an older bar "
+                       f"({pos['at'][:16]} UTC); live does not chase it - it waits for the next one")
             lt["skipped"] = pos["at"]
         save_live(state_dir, lt)
     except Exception as e:                               # noqa: BLE001
@@ -341,8 +396,13 @@ def flat(coin: str, hl, state_dir: Path) -> str:
         lt["open"] = None
         save_live(state_dir, lt)
         return f"no live {coin} position"
-    ok, txt = _filled(hl.close(coin))
+    resp = hl.close(coin)
+    ok, txt = _filled(resp)
     if ok:
+        op = lt.get("open")
+        if op:
+            _note_exit(op, resp, op["sz"] - sum(z for z, _ in op.get("exits", [])))
+            lt.setdefault("closed", []).append(closed_record(op, now_iso(), "crypto_saty flat"))
         lt["open"] = None
     save_live(state_dir, lt)
     return f"close {coin}: {txt}"
@@ -350,9 +410,9 @@ def flat(coin: str, hl, state_dir: Path) -> str:
 
 def adopt(coin: str, hl, state_dir: Path, paper: dict) -> tuple[bool, str]:
     """Hand a position opened by hand to the bot (the verb crypto_saty adopt).
-    Places NO order. Only allowed when the paper bot holds the SAME side, so
+    Places NO order. Only allowed when the bot's signal holds the SAME side, so
     the bot manages it from there exactly as if it had opened it: it sells the
-    thirds paper still has left, and closes on the paper exit."""
+    thirds the signal still has left, and closes on the signal's exit."""
     lt = load_live(state_dir)
     live = hl.position(coin)
     if lt.get("open"):
@@ -362,22 +422,29 @@ def adopt(coin: str, hl, state_dir: Path, paper: dict) -> tuple[bool, str]:
     side = "LONG" if live > 0 else "SHORT"
     pos = paper.get("pos")
     if not pos:
-        return False, (f"NOT adopted: the paper bot is flat, so it would close your {side} at "
-                       f"once. Keep managing it by hand, or crypto_saty {coin} flat")
+        return False, (f"NOT adopted: the bot's {coin} signal is flat right now (no trade), so "
+                       f"it would sell your {side} at once. Keep managing it by hand; the bot "
+                       f"takes the next new {coin} setup itself")
     if pos["side"] != side:
-        return False, (f"NOT adopted: your position is {side} but the paper bot is "
+        return False, (f"NOT adopted: your position is {side} but the bot's signal is "
                        f"{pos['side']}. Close it by hand or with crypto_saty {coin} flat")
     left = max(1, int(pos.get("left", 3)))
     size = abs(live)
     unit = _floor(size / left, hl.sz_decimals(coin))
     if unit <= 0:
         return False, f"NOT adopted: {size} {coin} is too small to split into {left} parts"
+    epx = None
+    try:
+        epx = hl.entry_px(coin)
+    except Exception:                                    # noqa: BLE001
+        pass
     lt["open"] = {"side": side, "at": pos["at"], "sz": size, "unit": unit,
-                  "sold": 3 - left, "adopted": now_iso()}
+                  "sold": 3 - left, "adopted": now_iso(), "opened": now_iso(),
+                  "entry_px": epx}
     save_live(state_dir, lt)
-    return True, (f"ADOPTED your {coin} {side} of {size}: it now follows the paper {side} "
-                  f"(entered {pos['at'][:16]} UTC at {pos['entry']:.6g}, {left}/3 left). "
-                  f"It sells {unit} per remaining third and closes the rest on the paper exit. "
+    return True, (f"ADOPTED your {coin} {side} of {size}: the bot now manages it with its "
+                  f"{side} signal (from {pos['at'][:16]} UTC at {pos['entry']:.6g}, {left}/3 left). "
+                  f"It sells {unit} per remaining third and closes the rest on the signal's exit. "
                   f"No order placed now. This happens only while armed (crypto_saty {coin} live_on)")
 
 

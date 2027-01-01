@@ -82,10 +82,17 @@ Once armed, **only a NEW paper entry** opens a real trade. An older paper entry 
 The first live trade can be hours or days away.
 
 ## 7. Watch it
-- **Email:** `[from SATY TRADING - ZEC MULTIDAY LIVE|PAPER] week YYYY-Www`, one thread per week.
+- **Email:** ONE for all the live coins, `[from SATY TRADING - CRYPTO LIVE] week YYYY-Www`. It shows a table
+  per coin, with the total, and "What happened". It comes when there's news, and at 6 AM PT every day.
+- **P&L sheet SATY-CRYPTO-TRADES** (one-time setup):
+  1. In Drive, in your SATY folder, make a folder **SATY-CRYPTO-TRADES** and a new Google Sheet in it, with the same name.
+  2. Share the sheet (**Editor**) with the same service account as SATY-BOT-JOURNAL.
+  3. Verb `saty_trades`, argument `crypto <the sheet's link>`. This saves the ID on Pi 1 and fills it at once.
+  It gets a LIVE tab and a PAPER tab, each with totals, win %, this and last month, a table by coin, and monthly totals.
+  It is rewritten every hour at :10 from Pi 1's files, so don't type in rows 7+.
 - **Journal:** SATY-BOT-JOURNAL, tab `CRYPTO ZEC YYYY-MM` (one row an hour, plus events and LIVE lines).
 - **Verbs:** the argument `ZEC` gives the status. A fully blank argument gives the status of every coin.
-  Logs: `tail_log satyzec` (also `satycrypto` for VIRTUAL, `satybtc` and `satyeth`).
+  Logs: `tail_log satyzec` (also `satycrypto` for VIRTUAL, `satybtc` and `satyeth`); the email: `satymail`; the sheet: `satytrades`.
 
 ## 8. Stop
 | Argument | What it does |

@@ -260,6 +260,14 @@ def run(now: datetime | None = None, post=_post, journal=None, mail=None,
             log(f"{b['t']:%Y-%m-%d %H:%M} UTC {e['kind']}: {e['text']}")
             _journal_event(journal, e)
         out += ev
+    if hourly:
+        s["last_close"] = hourly[-1]["close"]
+        lv = cache.get(week_key(hourly[-1]["t"])) or week_levels(daily, hourly[-1]["t"])
+        if lv:
+            L = lv["levels"]
+            s["lv"] = {"trigger_up": L["trigger"][0], "trigger_dn": L["trigger"][1],
+                       "full_up": L["full"][0], "full_dn": L["full"][1],
+                       "prev_close": lv["prev_close"], "atr": lv["atr"]}
     save_state(s)
     live_lines: list[str] = []
     import saty_crypto_live as scl
@@ -315,38 +323,219 @@ def _journal_event(j, e):
 
 
 def send_mail(s: dict, events: list[dict], live_lines: list[str] | None = None):
-    import saty_mail
+    """Queue this coin's news for the ONE combined email (digest). User
+    2026-12-31: "I want 1 email ... nice summarized formats"."""
+    box = _read_json(STATE_DIR / "outbox.json") or []
+    box += [{"t": e["t"].isoformat(), "kind": e["kind"], "side": e.get("side", ""),
+             "price": e.get("price", ""), "pnl": e.get("pnl", ""), "text": e["text"]}
+            for e in events]
+    box += [{"t": datetime.now(UTC).isoformat(timespec="seconds"), "kind": "LIVE",
+             "text": x} for x in (live_lines or [])]
+    _write_json(STATE_DIR / "outbox.json", box[-200:])
+
+
+def _read_json(p: Path):
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _write_json(p: Path, obj):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent=1, default=str))
+    tmp.replace(p)
+
+
+DAILY_HOUR_PT = 6                  # the daily summary, even with no news
+
+
+def coin_view(coin: str, base: Path | None = None) -> dict:
+    """Everything the email shows for one coin, from its files."""
     import saty_crypto_live as scl
-    is_live = scl.armed(STATE_DIR)
-    wk = s.get("week", "")
-    first = s.get("thread_week") != wk
+    d = (base or STATE_BASE) / f"saty-crypto-{coin.lower()}"
+    st = _read_json(d / "state.json") or {}
+    lt = _read_json(d / "live.json") or {}
+    armed = scl.armed(d)
+    closed_live = [c for c in lt.get("closed", []) if c.get("pnl") is not None]
+    wk = st.get("week", "")
+    def in_week(c):
+        try:
+            return week_key(datetime.fromisoformat(c.get("out") or "")) == wk
+        except ValueError:
+            return False
+    if armed:
+        done = closed_live
+    else:
+        done = st.get("closed", [])
+    return {"coin": coin, "live": armed, "week": wk, "price": st.get("last_close"),
+            "lv": st.get("lv") or {}, "signal": st.get("pos"), "live_open": lt.get("open"),
+            "week_pnl": round(sum(c["pnl"] for c in done if in_week(c)), 2),
+            "week_n": sum(1 for c in done if in_week(c)),
+            "all_pnl": round(sum(c["pnl"] for c in done), 2), "all_n": len(done),
+            "wins": sum(1 for c in done if c["pnl"] > 0),
+            "news": _read_json(d / "outbox.json") or [], "dir": d}
+
+
+def _fmt(x) -> str:
+    return f"{x:.6g}" if isinstance(x, (int, float)) else "-"
+
+
+def _money(x) -> str:
+    return f"${x:+,.2f}" if isinstance(x, (int, float)) else "-"
+
+
+def _news_text(v: dict, n: dict) -> str:
+    t = n.get("text", "")
+    if v["live"]:                  # live coins: no paper-size wording
+        t = t.replace(f"1x ${NOTIONAL:,.0f} ", "").replace(f" 1x ${NOTIONAL:,.0f}", "")
+    return t
+
+
+def render_digest(views: list[dict], now: datetime) -> tuple[str, str, str]:
+    """(subject, text, html) for the one combined crypto email."""
+    import html as H
+    live = [v for v in views if v["live"]]
+    other = [v for v in views if not v["live"]]
+    wk = next((v["week"] for v in views if v["week"]), week_key(now))
+    subject = f"[from SATY TRADING - CRYPTO LIVE] week {wk}"
+    green, red, grey = "#137333", "#b3261e", "#5f6368"
+    def col(x):
+        return green if isinstance(x, (int, float)) and x > 0 else (
+            red if isinstance(x, (int, float)) and x < 0 else grey)
+    def pos_txt(v):
+        lo = v["live_open"]
+        if lo:
+            return f"<b>{lo['side']}</b> {lo['sz']} ({3 - lo['sold']}/3 left)"
+        return "flat"
+    def sig_txt(v):
+        p = v["signal"]
+        return (f"{p['side']} from {_fmt(p['entry'])}, {p['left']}/3 left" if p else "flat")
+    def lv_txt(v):
+        L = v["lv"]
+        if not L:
+            return "-"
+        return (f"▲ {_fmt(L.get('trigger_up'))} → +1 ATR {_fmt(L.get('full_up'))}<br>"
+                f"▼ {_fmt(L.get('trigger_dn'))} → −1 ATR {_fmt(L.get('full_dn'))}")
+    th = ('style="text-align:left;padding:6px 8px;background:#263445;color:#fff;'
+          'font-size:13px"')
+    td = 'style="padding:6px 8px;border-bottom:1px solid #e0e0e0;font-size:13px;vertical-align:top"'
+    rows = []
+    for v in live:
+        rows.append(
+            f"<tr><td {td}><b>{v['coin']}</b></td><td {td}>{_fmt(v['price'])}</td>"
+            f"<td {td}>{pos_txt(v)}</td><td {td}>{sig_txt(v)}</td><td {td}>{lv_txt(v)}</td>"
+            f"<td {td} align=right><span style=\"color:{col(v['week_pnl'])}\"><b>"
+            f"{_money(v['week_pnl'])}</b></span> ({v['week_n']})</td>"
+            f"<td {td} align=right><span style=\"color:{col(v['all_pnl'])}\"><b>"
+            f"{_money(v['all_pnl'])}</b></span> ({v['wins']}/{v['all_n']} won)</td></tr>")
+    tot_w = sum(v["week_pnl"] for v in live)
+    tot_a = sum(v["all_pnl"] for v in live)
+    table = (f"<table style=\"border-collapse:collapse;font-family:Arial,sans-serif\">"
+             f"<tr><th {th}>Coin</th><th {th}>Price</th><th {th}>LIVE position</th>"
+             f"<th {th}>Bot signal</th><th {th}>This week's levels</th>"
+             f"<th {th}>Week P&amp;L (trades)</th><th {th}>All LIVE P&amp;L</th></tr>"
+             + "".join(rows) +
+             f"<tr><td {td}><b>TOTAL</b></td><td {td}></td><td {td}></td><td {td}></td>"
+             f"<td {td}></td><td {td} align=right><b style=\"color:{col(tot_w)}\">"
+             f"{_money(tot_w)}</b></td><td {td} align=right><b style=\"color:{col(tot_a)}\">"
+             f"{_money(tot_a)}</b></td></tr></table>")
+    news = []
+    for v in live:
+        items = v["news"]
+        if not items:
+            continue
+        li = "".join(
+            f"<li><span style=\"color:{grey}\">"
+            f"{datetime.fromisoformat(n['t']).astimezone(PT):%a %H:%M} PT</span> "
+            f"<b>{H.escape(n['kind'])}</b> {H.escape(_news_text(v, n))}</li>"
+            for n in items if n["kind"] != "LEVELS")
+        lvls = [n for n in items if n["kind"] == "LEVELS"]
+        if lvls:
+            li += f"<li><b>NEW WEEK</b> {H.escape(_news_text(v, lvls[-1]))}</li>"
+        news.append(f"<h3 style=\"margin:14px 0 4px;font-family:Arial\">{v['coin']}</h3>"
+                    f"<ul style=\"margin:0;font-family:Arial;font-size:13px\">{li}</ul>")
+    not_live = ""
+    if other:
+        not_live = ("<p style=\"font-family:Arial;font-size:12px;color:#5f6368\">Not live yet "
+                    "(signal only): " + "; ".join(
+                        f"{v['coin']} {sig_txt(v)}, paper {_money(v['all_pnl'])}" for v in other)
+                    + "</p>")
+    html = (f"<div style=\"font-family:Arial,sans-serif\"><h2 style=\"margin:0 0 6px\">"
+            f"SATY crypto — LIVE on Hyperliquid</h2>"
+            f"<p style=\"margin:0 0 10px;color:{grey};font-size:12px\">{now.astimezone(PT):%a %b %d, %I:%M %p} PT · "
+            f"week {wk} (Monday 00:00 UTC = Sunday 4 PM PT) · 1x, weekly ATR levels, 1-hour bars</p>"
+            + table + ("<h3 style=\"font-family:Arial;margin:16px 0 0\">What happened</h3>"
+                       + "".join(news) if news else
+                       "<p style=\"font-family:Arial;font-size:13px\">No trades since the last email.</p>")
+            + not_live +
+            "<p style=\"font-family:Arial;font-size:11px;color:#5f6368\">P&amp;L is from the real "
+            "fills, fees in, funding not counted. Each trade: 1/3 sold at 50%, 1/3 at 61.8%, the "
+            "rest at ±1 ATR, a 1-hour close through the 48 EMA, or the new week. Every trade is "
+            "also in SATY-CRYPTO-TRADES.</p></div>")
+    text = [f"SATY crypto LIVE - week {wk}", ""]
+    for v in live:
+        text.append(f"{v['coin']}: price {_fmt(v['price'])}, LIVE "
+                    f"{pos_txt(v).replace('<b>', '').replace('</b>', '')}, signal {sig_txt(v)}, "
+                    f"week {_money(v['week_pnl'])} ({v['week_n']}), all {_money(v['all_pnl'])}")
+    text.append(f"TOTAL: week {_money(tot_w)}, all {_money(tot_a)}")
+    for v in live:
+        for n in v["news"]:
+            text.append(f"  {v['coin']} {n['kind']}: {_news_text(v, n)}")
+    return subject, "\n".join(text), html
+
+
+def digest(now: datetime | None = None, send=None, log=print, base: Path | None = None,
+           coins=COINS) -> bool:
+    """ONE email for all coins: when a live coin has news, plus a summary each
+    morning at 6 AM PT. Sent mail clears the outboxes."""
+    now = now or datetime.now(UTC)
+    if send is None:
+        import saty_mail
+        send = saty_mail.send
+    base = base or STATE_BASE
+    dfile = base / "saty-crypto-digest.json"
+    dg = _read_json(dfile) or {}
+    views = [coin_view(c, base) for c in coins]
+    live = [v for v in views if v["live"]]
+    if not live:
+        for v in views:                                  # nobody live: nothing to send
+            (v["dir"] / "outbox.json").unlink(missing_ok=True)
+        return False
+    today = now.astimezone(PT).strftime("%Y-%m-%d")
+    daily = now.astimezone(PT).hour >= DAILY_HOUR_PT and dg.get("daily") != today
+    if not any(v["news"] for v in live) and not daily:
+        return False
+    subject, text, html = render_digest(views, now)
+    wk = subject.rsplit(" ", 1)[-1]
+    import saty_mail
+    first = dg.get("week") != wk
     if first:
-        s["thread_week"], s["thread"] = wk, saty_mail.new_thread_id()
-    lines = [f"{e['t'].astimezone(PT):%a %m-%d %H:%M} PT ({e['t']:%H:%M} UTC) "
-             f"{e['kind']}: {e['text']}" + (f"  P&L ${e['pnl']}" if e.get("pnl") != ""
-                                             and e.get("pnl") is not None else "")
-             for e in events]
-    done = s.get("closed", [])
-    wk_pnl = sum(c["pnl"] for c in done if week_key(datetime.fromisoformat(c["at"])) == wk)
-    if live_lines:
-        lines += [""] + live_lines
-    lines += ["", f"Closed this week: {sum(1 for c in done if week_key(datetime.fromisoformat(c['at'])) == wk)}"
-              f" trade(s), P&L ${wk_pnl:,.2f} (fees in, funding not counted)",
-              f"All closed paper trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}",
-              "", ("LIVE: real 1x orders on Hyperliquid follow the paper trade (sized by the "
-                   "perps account value). " if is_live else "PAPER ONLY: no orders. ")
-              + f"Saty Multiday (weekly ATR, 1-hour chart) on Hyperliquid {COIN} perp; "
-              f"paper P&L on 1x ${NOTIONAL:,.0f}."]
-    saty_mail.send(f"[from SATY TRADING - {COIN} MULTIDAY {'LIVE' if is_live else 'PAPER'}] week {wk}",
-                   "\n".join(lines), thread_id=s["thread"], first=first)
-    save_state(s)
+        dg["week"], dg["thread"] = wk, saty_mail.new_thread_id()
+    ok = send(subject, text, html=html, thread_id=dg["thread"], first=first)
+    if ok:
+        for v in views:
+            (v["dir"] / "outbox.json").unlink(missing_ok=True)
+        if daily:
+            dg["daily"] = today
+    elif first:
+        dg.pop("week", None)
+    _write_json(dfile, dg)
+    log(f"digest: {'sent' if ok else 'NOT sent'} ({sum(len(v['news']) for v in live)} item(s))")
+    return bool(ok)
 
 
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--coin", default=COIN, choices=COINS)
-    configure(ap.parse_args().coin)
+    ap.add_argument("--digest", action="store_true", help="send the one combined email")
+    a = ap.parse_args()
+    if a.digest:
+        digest()
+        return 0
+    configure(a.coin)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     j = None
     try:
