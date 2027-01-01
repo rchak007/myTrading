@@ -477,3 +477,29 @@ def test_trades_verb_documented():
     import remote_ops as ro
     assert "saty_trades" in ro.PY_VERBS
     assert any(d[0] == "saty_trades" for d in ro.VERB_DOCS)
+
+
+def test_odte_live_rows_from_schwab_fills(tmp_path):
+    import saty_trades as stx
+    f = tmp_path / "trade_history.csv"
+    f.write_text(
+        "Filled_At,Acct,Ticker,Side,Qty,Price,Amount,Asset,Source,Row_ID,Order_ID,Ref\n"
+        "2026-11-02T15:00:00,431,SPY   261102P00600000,BUY,2,1.00,-201.30,OPTION,,,,1\n"
+        "2026-11-02T16:00:00,431,SPY   261102P00600000,SELL,2,1.50,298.70,OPTION,,,,2\n"
+        "2026-11-02T17:00:00,431,SPY   261102P00600000,BUY,1,1.00,-100.65,OPTION,,,,3\n"
+        "2026-11-02T18:00:00,431,SPY   261102P00600000,SELL,1,0.50,49.35,OPTION,,,,4\n"
+        "2026-11-03T15:00:00,431,SPY   261103C00610000,BUY,1,1.00,-100.66,OPTION,,,,5\n"
+        "2026-11-05T15:00:00,431,SPY,SELL,100,605.00,60498.50,EQUITY,,,,6\n"
+        "2026-11-03T15:00:00,999,SPY   261103C00610000,BUY,1,1.00,-100.66,OPTION,,,,7\n"
+        "2026-11-03T15:00:00,431,SPY   261120C00610000,BUY,1,1.00,-100.66,OPTION,,,,8\n")
+    d = tmp_path / "saty-3m"
+    d.mkdir()
+    (d / "live-2026-11-02.json").write_text(json.dumps({"open": None, "trades": [
+        {"symbol": "SPY   261102P00600000", "sold": [{"qty": 2, "px": 1.5}]}]}))
+    rows = stx.odte_live_rows(tmp_path, history=f)
+    assert [(r[0], r[1], r[8]) for r in rows] == [
+        ("2026-11-02", "bot", 97.4),                  # two round trips on one contract
+        ("2026-11-02", "bot", -51.3),
+        ("2026-11-03", "MANUAL", round(-100.66 + 60498.50 - 61000, 2))]   # exercised at 610
+    assert "EXERCISED" in rows[2][11]
+    assert stx.occ("SPY   261231P00726000") == ("SPY", "2026-12-31", "PUT", 726.0)

@@ -63,10 +63,10 @@ TABS = {
                           ["Date PT", "Coin", "Side", "Entry $", "Notional $", "P&L $",
                            "Result", "Opened PT", "Closed PT", "How"],
                           "Coin", "P&L $"),
-    ("0dte", "LIVE"): ("SATY 0DTE — LIVE SPY options (3-min bot)",
-                       ["Date", "Bot", "Side", "Symbol", "Strike", "Contracts", "Fill $",
-                        "Avg exit $", "P&L $", "Result", "Opened ET", "Notes"],
-                       "Bot", "P&L $"),
+    ("0dte", "LIVE"): ("SATY 0DTE — LIVE SPY options, account ...431 (Schwab's own fills)",
+                       ["Date", "Who", "Side", "Symbol", "Strike", "Contracts", "Avg buy $",
+                        "Avg sell $", "P&L $", "Result", "First fill PT", "Notes"],
+                       "Who", "P&L $"),
     ("0dte", "PAPER"): ("SATY 0DTE — PAPER bots (SPX levels, option P&L)",
                         ["Date", "Bot", "Side", "Strike", "Contracts", "Entry $", "Exit $",
                          "P&L $", "Result", "Entry at", "Exit at", "Why"],
@@ -179,7 +179,128 @@ def odte_paper_rows(base: Path | None = None) -> list[list]:
     return sorted(rows, key=lambda r: (r[0], str(r[9])))
 
 
-def odte_live_rows(base: Path | None = None) -> list[list]:
+HISTORY_FILE = Path(os.getenv("TRADE_HISTORY_FILE", STATE_BASE / "trade_history.csv"))
+LIVE_ACCT = "431"                              # saty_live.ACCT (last 3 digits)
+
+
+def occ(sym: str):
+    """'SPY   261231P00726000' -> ('SPY', '2026-12-31', 'PUT', 726.0), else None."""
+    s = str(sym or "").replace(" ", "").upper()
+    import re
+    m = re.fullmatch(r"([A-Z]{1,6})(\d{6})([CP])(\d{8})", s)
+    if not m:
+        return None
+    root, ymd, cp, k = m.groups()
+    return (root, f"20{ymd[:2]}-{ymd[2:4]}-{ymd[4:]}", "CALL" if cp == "C" else "PUT",
+            int(k) / 1000)
+
+
+def _plus_days(day: str, n: int) -> str:
+    from datetime import date, timedelta
+    return (date.fromisoformat(day) + timedelta(days=n)).isoformat()
+
+
+def _utc_to_pt(t: str) -> str:
+    try:
+        return (datetime.fromisoformat(str(t)[:19]).replace(tzinfo=UTC)
+                .astimezone(PT).strftime("%H:%M"))
+    except ValueError:
+        return ""
+
+
+def _bot_symbols(base: Path) -> dict:
+    """day -> {normalized symbol: contracts the bot itself sold}"""
+    out: dict = {}
+    for f in sorted((base / "saty-3m").glob("live-*.json")):
+        st = _read(f) or {}
+        day = f.stem[len("live-"):]
+        for t in st.get("trades", []):
+            sym = str(t.get("symbol") or "").replace(" ", "").upper()
+            if sym:
+                out.setdefault(day, {})[sym] = (out.get(day, {}).get(sym, 0)
+                                                + sum(x.get("qty", 0) for x in t.get("sold") or []))
+    return out
+
+
+def odte_live_rows(base: Path | None = None, history: Path | None = None) -> list[list]:
+    """The REAL SPY 0DTE option trades in account ...431, from Schwab's fills
+    (trade_history.csv on Pi 1: every fill, the bot's and the ones by hand).
+    One row per contract per day; P&L = the net cash of all its fills, fees in.
+    Falls back to the bot's own files when there is no fills file."""
+    base = base or STATE_BASE
+    hist = history or (base / "trade_history.csv" if base != STATE_BASE else HISTORY_FILE)
+    if not hist.exists():
+        return _odte_live_rows_bot(base)
+    bot = _bot_symbols(base)
+    legs: dict = {}
+    stock = []                                         # SPY shares in ...431 (after an exercise)
+    for r in csv.DictReader(hist.open()):
+        if (str(r.get("Ticker", "")).strip().upper() == "SPY"
+                and str(r.get("Acct", ""))[-3:] == LIVE_ACCT):
+            stock.append(r)
+        o = occ(r.get("Ticker"))
+        if (not o or o[0] != "SPY" or str(r.get("Acct", ""))[-3:] != LIVE_ACCT
+                or str(r.get("Filled_At", ""))[:10] != o[1]):
+            continue                                   # SPY options that expire the same day
+        key = (o[1], r["Ticker"].replace(" ", "").upper())
+        legs.setdefault(key, []).append(r)
+    trades = []
+    for (day, sym), fills in sorted(legs.items()):
+        o, g, net = occ(fills[0]["Ticker"]), None, 0.0
+        for r in sorted(fills, key=lambda r: (r["Filled_At"], r.get("Side") != "BUY")):
+            if g is None:
+                g = {"o": o, "buy": [], "sell": [], "cash": 0.0, "t": r["Filled_At"]}
+            q, px = float(r.get("Qty") or 0), float(r.get("Price") or 0)
+            (g["buy"] if r.get("Side") == "BUY" else g["sell"]).append((q, px))
+            g["cash"] += float(r.get("Amount") or 0)
+            net += q if r.get("Side") == "BUY" else -q
+            if abs(net) < 1e-9:                        # back to flat: one round trip
+                trades.append((day, sym, g))
+                g = None
+        if g is not None:
+            trades.append((day, sym, g))
+    rows = []
+    for day, sym, g in trades:
+        bq = sum(q for q, _ in g["buy"])
+        sq = sum(q for q, _ in g["sell"])
+        avg = lambda xs: round(sum(q * p for q, p in xs) / sum(q for q, _ in xs), 2) if xs else ""  # noqa: E731
+        by_bot = bot.get(day, {}).get(sym)
+        if by_bot is None:
+            who = "MANUAL"
+        elif by_bot + 1e-9 < sq:
+            who = "bot + by hand"
+        else:
+            who = "bot"
+        note = []
+        cash = g["cash"]
+        left = bq - sq
+        if left > 1e-9:
+            # Exercised? The shares come in (call) or go out (put) at the STRIKE,
+            # and the next SPY stock fill of 100 x the contracts, the other
+            # way, within a week closes them. Schwab's TRADE feed has the sale,
+            # not the exercise, so the strike side is added here.
+            k, side = g["o"][3], g["o"][2]
+            want = "SELL" if side == "CALL" else "BUY"
+            hit = next((r for r in sorted(stock, key=lambda r: r["Filled_At"])
+                        if r.get("Side") == want and abs(float(r.get("Qty") or 0) - 100 * left) < 1e-6
+                        and day < str(r["Filled_At"])[:10] <= _plus_days(day, 7)
+                        and not r.get("_used")), None)
+            if hit:
+                hit["_used"] = True
+                strike_cash = -k * 100 * left if side == "CALL" else k * 100 * left
+                cash += float(hit.get("Amount") or 0) + strike_cash
+                note.append(f"EXERCISED: {100 * left:g} SPY at the {k:g} strike, closed "
+                            f"{str(hit['Filled_At'])[:10]} at {float(hit.get('Price') or 0):g} "
+                            f"(stock result included)")
+            else:
+                note.append(f"{left:g} not sold: expired worthless (or exercised, stock not found)")
+        pnl = round(cash, 2)
+        rows.append([day, who, g["o"][2], sym, g["o"][3], bq, avg(g["buy"]), avg(g["sell"]),
+                     pnl, _result(pnl), _utc_to_pt(g["t"]), "; ".join(note)])
+    return rows
+
+
+def _odte_live_rows_bot(base: Path) -> list[list]:
     base = base or STATE_BASE
     rows = []
     for f in sorted((base / "saty-3m").glob("live-*.json")):
@@ -192,7 +313,7 @@ def odte_live_rows(base: Path | None = None) -> list[list]:
             q = sum(x.get("qty", 0) for x in sold)
             avg = round(sum(x["px"] * x["qty"] for x in sold) / q, 2) if q else ""
             p = t.get("pnl")
-            rows.append([day, "3m LIVE", t.get("side", ""), t.get("symbol", ""),
+            rows.append([day, "bot", t.get("side", ""), t.get("symbol", ""),
                          t.get("strike", ""), (q + t.get("by_hand", 0)) or t.get("want", ""),
                          t.get("fill", ""), avg, p if p is not None else "", _result(p),
                          str(t.get("opened", ""))[11:16],
