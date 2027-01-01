@@ -50,6 +50,9 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2026-12-31 ~17:30 PT**: The user closed the hand-opened ZEC long with `crypto_saty ZEC flat`. `adopt` wasn't possible,
+  because the bot's ZEC signal had already exited at +1 ATR, and price was at the 48 EMA. ZEC is armed and flat, and
+  the bot takes the next new setup itself.
 - **2026-12-31 PT**: **One email, live P&L and a trades sheet.**
   - **ONE combined HTML email** for all the live coins replaces the per-coin emails. Its subject is
     `[from SATY TRADING - CRYPTO LIVE] week YYYY-Www`, in one thread per week. It has a table per coin
