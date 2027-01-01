@@ -17,7 +17,7 @@ TWO WORKBOOKS, each with a LIVE tab and a PAPER tab:
                                       WR, 3m+Prep (trades.csv per bot dir)
 
 LAYOUT OF EVERY TAB (like cc_csp.py): rows 1-4 summary formulas, row 6 headers,
-rows 7+ one row per closed trade, oldest first; to the right a table by
+rows 7+ one row per closed trade, NEWEST FIRST; to the right a table by
 category (coin or bot) and MONTHLY TOTALS, newest first. Both are formulas.
 
 SYNC REWRITES THE TRADE ROWS FROM THE FILES ON PI 1 (the truth), so a re-run is
@@ -259,6 +259,7 @@ def odte_live_rows(base: Path | None = None, history: Path | None = None) -> lis
                 g = None
         if g is not None:
             trades.append((day, sym, g))
+    trades.sort(key=lambda x: x[2]["t"])              # by the first fill's time
     rows = []
     for day, sym, g in trades:
         bq = sum(q for q, _ in g["buy"])
@@ -388,6 +389,13 @@ def with_month(rows: list[list]) -> list[list]:
     return [r + [str(r[0])[:7]] for r in rows]
 
 
+def newest_first(rows: list[list]) -> list[list]:
+    """User 2026-12-31: "reverse sort, so latest is always on top". The
+    builders return oldest first; this flips them, keeping same-day order."""
+    return [r for _, r in sorted(enumerate(rows), key=lambda x: (str(x[1][0]), x[0]),
+                                 reverse=True)]
+
+
 # ── Sheets ────────────────────────────────────────────────────────────────
 def load_ids() -> dict:
     return _read(IDS_FILE) or {}
@@ -430,7 +438,7 @@ def write_tab(bk, book: str, tab: str, rows: list[list]) -> int:
                     value_input_option="USER_ENTERED")
     M = _col(n)
     ws.batch_clear([f"A{FIRST}:{M}{ws.row_count}"])
-    data = with_month(rows)
+    data = with_month(newest_first(rows))
     if data:
         ws.update(values=data, range_name=f"A{FIRST}:{M}{FIRST + len(data) - 1}",
                   value_input_option="USER_ENTERED")

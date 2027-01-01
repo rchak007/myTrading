@@ -503,3 +503,9 @@ def test_odte_live_rows_from_schwab_fills(tmp_path):
         ("2026-11-03", "MANUAL", round(-100.66 + 60498.50 - 61000, 2))]   # exercised at 610
     assert "EXERCISED" in rows[2][11]
     assert stx.occ("SPY   261231P00726000") == ("SPY", "2026-12-31", "PUT", 726.0)
+
+
+def test_trades_newest_on_top():
+    import saty_trades as stx
+    rows = [["2026-12-23", "a"], ["2026-12-28", "b"], ["2026-12-28", "c"], ["2026-12-31", "d"]]
+    assert [r[1] for r in stx.newest_first(rows)] == ["d", "c", "b", "a"]
