@@ -57,7 +57,7 @@ STATE_BASE = Path(os.getenv("MYTRADING_STATE_DIR",
                             Path.home() / ".local" / "state" / "myTrading"))
 STATE_DIR = STATE_BASE / f"saty-crypto-{COIN.lower()}"
 UNITS = 3                                                  # thirds
-COINS = ("VIRTUAL", "BTC", "ETH")                          # user 2026-12-31: + BTC, ETH
+COINS = ("VIRTUAL", "BTC", "ETH", "ZEC")                   # user 2026-12-31: + BTC, ETH, ZEC
 
 
 def configure(coin: str):

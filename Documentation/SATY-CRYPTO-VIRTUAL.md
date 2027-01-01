@@ -1,4 +1,4 @@
-# SATY Multiday on Hyperliquid — VIRTUAL, BTC, ETH (running notes)
+# SATY Multiday on Hyperliquid — VIRTUAL, BTC, ETH, ZEC (running notes)
 
 The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and paper),
 `saty_crypto_live.py` (real orders, OFF unless armed), `remote_ops.py` (the
@@ -45,6 +45,9 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2026-12-31 PT**: **ZEC added** (the Hyperliquid ZEC perp allows up to 10x; the bot uses 1x). It uses its own account, and the key
+  is the ZEC bot's `.env` wallet key, found by `crypto_saty find`. Setup: `ZEC <address>`, `ZEC keyenv bot`, `ZEC check`,
+  `ZEC live_on`. Log: `satyzec`. Journal tab: `CRYPTO ZEC …`. The weekly levels compute (prev close 795.15, ATR 232.7).
 - **2026-12-31 16:45 PT**: **BTC and ETH added**, each with its OWN Hyperliquid account and key.
   Put the coin first in the verb: `crypto_saty BTC check`. No coin means VIRTUAL; a fully blank
   argument shows the status of all three. The paper bots run hourly for all three at once; live is

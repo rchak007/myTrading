@@ -123,6 +123,7 @@ LOGS = {
     "satycrypto": STATE_DIR / "saty-crypto-virtual" / "run.log",  # saty_crypto.py VIRTUAL
     "satybtc": STATE_DIR / "saty-crypto-btc" / "run.log",          # saty_crypto.py BTC
     "satyeth": STATE_DIR / "saty-crypto-eth" / "run.log",          # saty_crypto.py ETH
+    "satyzec": STATE_DIR / "saty-crypto-zec" / "run.log",          # saty_crypto.py ZEC
 }
 
 # Directories you may pass to ls. Same rule: key in, path out.
@@ -1239,9 +1240,9 @@ def saty_premarket_autostart(now=None) -> None:
 # more addresses - one ... BTC-USDC ... one ... ETH-USDC". One process per coin
 # per hour, 24/7, a few minutes after the 1-hour bar closes. Paper always;
 # real orders only for a coin whose live is armed (crypto_saty <COIN> live_on).
-CRYPTO_COINS = ("VIRTUAL", "BTC", "ETH")
+CRYPTO_COINS = ("VIRTUAL", "BTC", "ETH", "ZEC")
 SATY_CRYPTO_DIR = STATE_DIR / "saty-crypto-virtual"
-CRYPTO_LOG_KEY = {"VIRTUAL": "satycrypto", "BTC": "satybtc", "ETH": "satyeth"}
+CRYPTO_LOG_KEY = {"VIRTUAL": "satycrypto", "BTC": "satybtc", "ETH": "satyeth", "ZEC": "satyzec"}
 
 
 def _crypto_dir(coin: str) -> Path:
@@ -1435,7 +1436,7 @@ def _crypto_saty(arg: str) -> tuple[int, str]:
     if a == "run":
         return _saty_crypto_launch("manual", coin)
     if a != "status":
-        return 2, ("crypto_saty [VIRTUAL|BTC|ETH] then: blank (status), run, off, on, check, "
+        return 2, ("crypto_saty [VIRTUAL|BTC|ETH|ZEC] then: blank (status), run, off, on, check, "
                    "newkey, live_on, live_off, flat, account <address>, max <dollars>, "
                    "keyenv <NAME> | keyenv bot [ASSET]")
     out = _crypto_status(coin)
@@ -2225,7 +2226,7 @@ VERB_DOCS = [
     ("svc_log", "—", "svc_log", "Last 80 journal lines for the bot service. Can time out if the box is busy."),
     ("ls", "repo | jobs | bots", "ls  jobs", "Directory listing for one of the three repos."),
     ("locks", "—", "locks", "What is holding each flock, and for how long. A stale lock makes every later run exit SILENTLY — `flock -n` is quiet by design."),
-    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto | satybtc | satyeth", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
+    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto | satybtc | satyeth | satyzec", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
     ("pip_upgrade", "package name", "pip_upgrade  yfinance", "Upgrade one allowlisted library in the venv (yfinance, curl_cffi, requests, pandas, gspread, hyperliquid-python-sdk). Shows the version before and after."),
 
     ("token_status", "—", "token_status", "Schwab token state and days remaining."),
@@ -2245,7 +2246,7 @@ VERB_DOCS = [
     ("saty_live_off", "—", "saty_live_off", "Stop live SPY option entries on the 3-min bot. Contracts already held are still sold by the bot's exits while it runs."),
     ("saty_live_flat", "—", "saty_live_flat", "Tell the 3-min bot you sold today's live SPY option yourself, so it won't try to sell it. It closes the live trade on its next tick (P&L shows 'not known'). Use only after you've really sold it. The bot also checks the real position before every sell, so this just makes it tidy."),
     ("saty_live_status", "—", "saty_live_status","Is live SPY option trading armed, and the last 3 days' live trades (contract, fill, held, P&L, working order, any HALT)."),
-    ("crypto_saty", "[VIRTUAL|BTC|ETH] then blank (status), run, off, on, check, newkey, live_on, live_off, flat, account <address>, max <dollars>, keyenv <NAME> or keyenv bot [ASSET], find <address>", "crypto_saty  BTC check", "Saty Multiday bots on Hyperliquid perps, one per coin (VIRTUAL, BTC, ETH), each with its OWN Hyperliquid account (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. All run themselves every hour 24/7 (:03); paper P&L on $1,000 each. Put the coin first (no coin = VIRTUAL); a completely blank argument = the status of all three. run = one run now; off / on = stop / resume the hourly runs. LIVE (saty_crypto_live.py, OFF unless armed, per coin): account <address> (or the bare address) = the Hyperliquid account holding that coin's USDC (stored on Pi 1 only); keyenv bot [ASSET] = sign with that bots/bot.py row's own wallet key (wallet_env in bot_registry.json; ASSET defaults to the coin) - the account must be that wallet; keyenv <NAME> = a .env var with an encrypted key; newkey = make a trade-only API wallet key ON Pi 1 and print only its public address to authorize at app.hyperliquid.xyz/API (newkey force replaces it); max <dollars> = cap per trade (default 600); find <address> = which .env wallet key on Pi 1 belongs to that address (names only, never a key); check = SDK, key, approval, balances - no order; live_on = arm (only if check passes): a NEW paper entry opens a real 1x isolated position sized 95% of the trading balance (perps value, or the free USDC on a unified account); live_off = no new orders (keeps an open position); flat = close the live position now. Logs: tail_log satycrypto | satybtc | satyeth. Journal: CRYPTO <COIN> tabs in SATY-BOT-JOURNAL."),
+    ("crypto_saty", "[VIRTUAL|BTC|ETH|ZEC] then blank (status), run, off, on, check, newkey, live_on, live_off, flat, account <address>, max <dollars>, keyenv <NAME> or keyenv bot [ASSET], find <address>", "crypto_saty  BTC check", "Saty Multiday bots on Hyperliquid perps, one per coin (VIRTUAL, BTC, ETH, ZEC), each with its OWN Hyperliquid account (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. All run themselves every hour 24/7 (:03); paper P&L on $1,000 each. Put the coin first (no coin = VIRTUAL); a completely blank argument = the status of all of them. run = one run now; off / on = stop / resume the hourly runs. LIVE (saty_crypto_live.py, OFF unless armed, per coin): account <address> (or the bare address) = the Hyperliquid account holding that coin's USDC (stored on Pi 1 only); keyenv bot [ASSET] = sign with that bots/bot.py row's own wallet key (wallet_env in bot_registry.json; ASSET defaults to the coin) - the account must be that wallet; keyenv <NAME> = a .env var with an encrypted key; newkey = make a trade-only API wallet key ON Pi 1 and print only its public address to authorize at app.hyperliquid.xyz/API (newkey force replaces it); max <dollars> = cap per trade (default 600); find <address> = which .env wallet key on Pi 1 belongs to that address (names only, never a key); check = SDK, key, approval, balances - no order; live_on = arm (only if check passes): a NEW paper entry opens a real 1x isolated position sized 95% of the trading balance (perps value, or the free USDC on a unified account); live_off = no new orders (keeps an open position); flat = close the live position now. Logs: tail_log satycrypto | satybtc | satyeth | satyzec. Journal: CRYPTO <COIN> tabs in SATY-BOT-JOURNAL."),
     ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",

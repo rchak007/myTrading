@@ -288,7 +288,7 @@ def test_autostart_runs_each_coin(monkeypatch, tmp_path):
     monkeypatch.setattr(ro, "STATE_DIR", tmp_path)
     monkeypatch.setattr(ro, "_saty_crypto_launch", lambda tag, coin="VIRTUAL": calls.append(coin) or (0, ""))
     ro.saty_crypto_autostart(datetime(2026, 12, 31, 10, 5))
-    assert calls == ["VIRTUAL", "BTC", "ETH"]
+    assert calls == ["VIRTUAL", "BTC", "ETH", "ZEC"]
     (tmp_path / "saty-crypto-btc" / "disabled").write_text("off")
     ro.saty_crypto_autostart(datetime(2026, 12, 31, 11, 5))
     assert calls[3:] == ["VIRTUAL", "ETH"]
