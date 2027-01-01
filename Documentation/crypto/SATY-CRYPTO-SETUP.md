@@ -62,13 +62,15 @@ Argument: `ZEC check`. What a good result looks like:
 | `Trading balance … -> next trade ~$…` | about 95% of the balance, capped at `max` |
 | `<COIN> position now:` | **`0.0`**. Anything else, see step 5 |
 
-## 5. Close any position you opened by hand before you arm the bot
+## 5. A position you opened by hand: close it, or adopt it
 The bot manages **only positions it opened itself**. If it finds another position on that coin,
 it leaves that position alone: it sells no thirds, places no 48 EMA (Exponential Moving Average) stop,
 and opens no new entries until the position is gone. It never fights a manual trade.
 - Close it yourself in the app, **or**
 - Argument `ZEC flat`, which closes it with a reduce-only order.
-- (An `adopt` argument, to hand a manual position to the bot, was offered on 2026-12-31 and is not built.)
+- **Or hand it to the bot:** the argument `ZEC adopt`. This places no order. It works only if the paper bot
+  holds the SAME side this week (`crypto_saty ZEC` shows the paper position); otherwise it refuses and explains why.
+  After that, the bot sells the thirds paper still has left and closes the rest on the paper exit, but only while armed.
 
 ## 6. Arm the bot
 | Argument | What it does |
@@ -105,4 +107,4 @@ The first live trade can be hours or days away.
 | `.env var HL_API_KEY_ENCRYPTED is empty or missing` | step 3 was skipped. Run `keyenv bot` or `newkey` |
 | Perps value $0.00 with USDC in the app | a unified account. The bot sizes from the free USDC (fixed) |
 | `too small` in the log | the balance is under $30, or `max` is too low |
-| Position not managed | it was opened by hand (see step 5) |
+| Position not managed | it was opened by hand. Run `adopt` or `flat` (see step 5) |

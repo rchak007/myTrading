@@ -51,7 +51,8 @@ Each hour, after the paper bot processes the new bar, `reconcile()` makes the ac
 2. When paper sells a third (at 50%, then at 61.8%), it sells one unit reduce-only.
 3. When paper exits (at ±1 ATR, a close through the 48 EMA, or the new week), it closes the rest.
 4. If the position disappears (you closed it in the app), the bot forgets it.
-5. **A position the bot didn't open** (a manual one): the bot leaves it alone and opens no new entries while it's there.
+5. **A position the bot didn't open** (a manual one): the bot leaves it alone and opens no new entries while it's there, unless you run
+   `crypto_saty <COIN> adopt`, which records it as the bot's position (no order) when paper holds the same side.
 6. It never raises an error that could stop the paper bot. Problems go to the log, email and journal as LIVE lines.
 
 State per coin on Pi 1: `saty-crypto-<coin>/` (paper `state.json`, `live.json`, `live-armed`, `disabled`, `run.log`).

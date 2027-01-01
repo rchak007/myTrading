@@ -39,6 +39,7 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `check` | SDK, key, approval, Perps and Spot balance. **No order.** |
 | `live_on` / `live_off` | arm / disarm. `live_off` does not close a position. |
 | `flat` | close the live position now |
+| `adopt` | hand a position you opened by hand to the bot (no order; only if paper holds the same side) |
 | `max 600` | cap per trade in dollars |
 | `account 0x…` (or a bare address) | the Hyperliquid account; stored on Pi 1 only |
 | `keyenv bot` | sign with the Base VIRTUAL bot's own wallet key (from `.env`, as `bots/bot.py` does) |
@@ -46,6 +47,10 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2026-12-31 PT**: **`adopt` added** (`crypto_saty ZEC adopt`). It hands a position opened by hand to the bot
+  without placing an order, and only if the paper bot holds the same side. From then on the bot sells the thirds
+  paper still has left and closes the rest on the paper exit. It refuses if paper is flat or on the other side.
+  ZEC is armed and holds a hand-opened long, which stays left alone until it is adopted.
 - **2026-12-31 18:10 PT**: **ZEC set up**: account, key, and `check` all OK (own wallet key, SDK, balance). **Not armed yet.**
   A ZEC long was opened BY HAND before the bot was armed. The bot treats it as not its own, so it is left
   alone and no new ZEC entries happen until it is closed. An `adopt` argument was offered so the bot could

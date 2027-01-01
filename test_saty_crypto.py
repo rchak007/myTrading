@@ -291,7 +291,7 @@ def test_autostart_runs_each_coin(monkeypatch, tmp_path):
     assert calls == ["VIRTUAL", "BTC", "ETH", "ZEC"]
     (tmp_path / "saty-crypto-btc" / "disabled").write_text("off")
     ro.saty_crypto_autostart(datetime(2026, 12, 31, 11, 5))
-    assert calls[3:] == ["VIRTUAL", "ETH"]
+    assert calls[4:] == ["VIRTUAL", "ETH", "ZEC"]
 
 
 def test_coin_first_in_the_verb(monkeypatch, tmp_path):
@@ -328,3 +328,38 @@ def test_find_key_names_only(monkeypatch, tmp_path):
     out = scl.find_key(acct.address, [{"asset": "cbBTC", "wallet_env": "BTC_KEY_ENC"}])
     assert out[0].startswith("MATCH: .env BTC_KEY_ENC") and acct.key.hex() not in out[0]
     assert "no key" in scl.find_key("0x" + "1" * 40, [])[0]
+
+
+def test_adopt_hand_opened_long_then_managed(tmp_path):
+    hl = FakeHL()
+    hl.pos = 0.52
+    hl.sz_decimals = lambda coin: 2
+    ok, msg = scl.adopt("ZEC", hl, tmp_path, _paper("LONG", left=3))
+    assert ok and "ADOPTED" in msg and hl.calls == []          # no order placed
+    op = scl.load_live(tmp_path)["open"]
+    assert op["unit"] == 0.17 and op["sold"] == 0
+    scl.reconcile(_paper("LONG", left=2), "2026-12-31T17:00:00+00:00", "ZEC", hl, tmp_path, {})
+    assert hl.calls == [("close", 0.17)]                       # sells a third
+    scl.reconcile({"pos": None}, "2026-12-31T18:00:00+00:00", "ZEC", hl, tmp_path, {})
+    assert hl.calls[-1] == ("close", None) and hl.pos == 0.0   # paper exit closes the rest
+
+
+def test_adopt_after_a_third_already_sold(tmp_path):
+    hl = FakeHL()
+    hl.pos = 0.34
+    hl.sz_decimals = lambda coin: 2
+    ok, _ = scl.adopt("ZEC", hl, tmp_path, _paper("LONG", left=2))
+    op = scl.load_live(tmp_path)["open"]
+    assert ok and op["sold"] == 1 and op["unit"] == 0.17
+
+
+def test_adopt_refused(tmp_path):
+    hl = FakeHL()
+    assert not scl.adopt("ZEC", hl, tmp_path, _paper())[0]                  # nothing open
+    hl.pos = 0.52
+    ok, msg = scl.adopt("ZEC", hl, tmp_path, {"pos": None})
+    assert not ok and "flat" in msg                                          # paper flat
+    hl.pos = -0.52
+    ok, msg = scl.adopt("ZEC", hl, tmp_path, _paper("LONG"))
+    assert not ok and "SHORT" in msg                                         # wrong side
+    assert scl.load_live(tmp_path).get("open") is None and hl.calls == []

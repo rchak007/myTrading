@@ -274,7 +274,8 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
             lt["open"] = op = None
         elif not op and live != 0:
             out.append(f"LIVE: Hyperliquid has a {coin} position ({live}) this bot did not "
-                       "open: left alone, no new entries until it is gone")
+                       "open: left alone, no new entries until it is gone "
+                       f"(crypto_saty {coin} adopt hands it to the bot if paper holds that side)")
             save_live(state_dir, lt)
             return out
 
@@ -345,6 +346,39 @@ def flat(coin: str, hl, state_dir: Path) -> str:
         lt["open"] = None
     save_live(state_dir, lt)
     return f"close {coin}: {txt}"
+
+
+def adopt(coin: str, hl, state_dir: Path, paper: dict) -> tuple[bool, str]:
+    """Hand a position opened by hand to the bot (the verb crypto_saty adopt).
+    Places NO order. Only allowed when the paper bot holds the SAME side, so
+    the bot manages it from there exactly as if it had opened it: it sells the
+    thirds paper still has left, and closes on the paper exit."""
+    lt = load_live(state_dir)
+    live = hl.position(coin)
+    if lt.get("open"):
+        return False, f"the bot already manages a {coin} {lt['open']['side']} - nothing to adopt"
+    if live == 0:
+        return False, f"no {coin} position on Hyperliquid - nothing to adopt"
+    side = "LONG" if live > 0 else "SHORT"
+    pos = paper.get("pos")
+    if not pos:
+        return False, (f"NOT adopted: the paper bot is flat, so it would close your {side} at "
+                       f"once. Keep managing it by hand, or crypto_saty {coin} flat")
+    if pos["side"] != side:
+        return False, (f"NOT adopted: your position is {side} but the paper bot is "
+                       f"{pos['side']}. Close it by hand or with crypto_saty {coin} flat")
+    left = max(1, int(pos.get("left", 3)))
+    size = abs(live)
+    unit = _floor(size / left, hl.sz_decimals(coin))
+    if unit <= 0:
+        return False, f"NOT adopted: {size} {coin} is too small to split into {left} parts"
+    lt["open"] = {"side": side, "at": pos["at"], "sz": size, "unit": unit,
+                  "sold": 3 - left, "adopted": now_iso()}
+    save_live(state_dir, lt)
+    return True, (f"ADOPTED your {coin} {side} of {size}: it now follows the paper {side} "
+                  f"(entered {pos['at'][:16]} UTC at {pos['entry']:.6g}, {left}/3 left). "
+                  f"It sells {unit} per remaining third and closes the rest on the paper exit. "
+                  f"No order placed now. This happens only while armed (crypto_saty {coin} live_on)")
 
 
 def check(coin: str, state_dir: Path) -> list[str]:
