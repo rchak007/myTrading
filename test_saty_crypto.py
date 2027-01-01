@@ -117,7 +117,8 @@ def test_autostart_once_per_hour(monkeypatch, tmp_path):
     import remote_ops as ro
     calls = []
     monkeypatch.setattr(ro, "SATY_CRYPTO_DIR", tmp_path)
-    monkeypatch.setattr(ro, "_saty_crypto_launch", lambda tag: calls.append(tag) or (0, ""))
+    monkeypatch.setattr(ro, "CRYPTO_COINS", ("VIRTUAL",))
+    monkeypatch.setattr(ro, "_saty_crypto_launch", lambda tag, coin="VIRTUAL": calls.append(tag) or (0, ""))
     t = datetime(2026, 12, 31, 10, 2)
     ro.saty_crypto_autostart(t)                          # :02 -> too early
     ro.saty_crypto_autostart(t.replace(minute=3))
@@ -278,3 +279,52 @@ def test_unified_account_sizes_from_spot_usdc():
     hl = scl.HL.__new__(scl.HL)
     hl.info, hl.account = Info(), "0x" + "0" * 40
     assert hl.account_value() == 599.32
+
+
+def test_autostart_runs_each_coin(monkeypatch, tmp_path):
+    import remote_ops as ro
+    calls = []
+    monkeypatch.setattr(ro, "SATY_CRYPTO_DIR", tmp_path / "v")
+    monkeypatch.setattr(ro, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(ro, "_saty_crypto_launch", lambda tag, coin="VIRTUAL": calls.append(coin) or (0, ""))
+    ro.saty_crypto_autostart(datetime(2026, 12, 31, 10, 5))
+    assert calls == ["VIRTUAL", "BTC", "ETH"]
+    (tmp_path / "saty-crypto-btc" / "disabled").write_text("off")
+    ro.saty_crypto_autostart(datetime(2026, 12, 31, 11, 5))
+    assert calls[3:] == ["VIRTUAL", "ETH"]
+
+
+def test_coin_first_in_the_verb(monkeypatch, tmp_path):
+    import remote_ops as ro
+    monkeypatch.setattr(scl, "CONFIG", tmp_path / "saty_crypto.json")
+    addr = "0x" + "cd" * 20
+    assert ro._crypto_saty(f"BTC {addr}")[0] == 0
+    assert scl.load_config("BTC")["account"] == addr
+    assert "account" not in scl.load_config("VIRTUAL")
+    assert (tmp_path / "saty_crypto_btc.json").exists()
+    assert scl.agent_file("ETH").name == "hl_agent_eth.enc"
+
+
+def test_configure_sets_the_coin_folder():
+    c.configure("BTC")
+    try:
+        assert c.COIN == "BTC" and c.STATE_DIR.name == "saty-crypto-btc" and "BTC" in c.tab()
+    finally:
+        c.configure("VIRTUAL")
+
+
+def test_find_key_names_only(monkeypatch, tmp_path):
+    try:
+        import eth_account
+    except ImportError:
+        return
+    from cryptography.fernet import Fernet
+    kf = tmp_path / "bot.key"
+    k = Fernet.generate_key()
+    kf.write_bytes(k)
+    monkeypatch.setenv("BOT_FERNET_KEY_PATH", str(kf))
+    acct = eth_account.Account.create()
+    monkeypatch.setenv("BTC_KEY_ENC", Fernet(k).encrypt(acct.key.hex().encode()).decode())
+    out = scl.find_key(acct.address, [{"asset": "cbBTC", "wallet_env": "BTC_KEY_ENC"}])
+    assert out[0].startswith("MATCH: .env BTC_KEY_ENC") and acct.key.hex() not in out[0]
+    assert "no key" in scl.find_key("0x" + "1" * 40, [])[0]

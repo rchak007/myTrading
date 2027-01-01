@@ -1,4 +1,4 @@
-# SATY Multiday on Hyperliquid — VIRTUAL (running notes)
+# SATY Multiday on Hyperliquid — VIRTUAL, BTC, ETH (running notes)
 
 The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and paper),
 `saty_crypto_live.py` (real orders, OFF unless armed), `remote_ops.py` (the
@@ -45,6 +45,13 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2026-12-31 16:45 PT**: **BTC and ETH added**, each with its OWN Hyperliquid account and key.
+  Put the coin first in the verb: `crypto_saty BTC check`. No coin means VIRTUAL; a fully blank
+  argument shows the status of all three. The paper bots run hourly for all three at once; live is
+  armed per coin. Logs: `satybtc`, `satyeth`. Journal tabs: `CRYPTO BTC …`, `CRYPTO ETH …`.
+  New: `crypto_saty find 0x…` reports which `.env` wallet key on Pi 1 belongs to an address
+  (names only). Setting up a coin: `BTC <address>`, then `find <address>` or `BTC keyenv bot <ASSET>`,
+  then `BTC check`, then `BTC live_on`.
 - **2026-12-31 14:15 PT**: the account is **unified**, with one USDC balance (the app shows it as "Avail. to Trade")
   and no Spot/Perps split, so the perps value read $0. Fix: when the perps value is under $1,
   the bot sizes from the free USDC. Next trade is about 95% of that, under the $600 cap.

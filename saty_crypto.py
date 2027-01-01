@@ -57,6 +57,14 @@ STATE_BASE = Path(os.getenv("MYTRADING_STATE_DIR",
                             Path.home() / ".local" / "state" / "myTrading"))
 STATE_DIR = STATE_BASE / f"saty-crypto-{COIN.lower()}"
 UNITS = 3                                                  # thirds
+COINS = ("VIRTUAL", "BTC", "ETH")                          # user 2026-12-31: + BTC, ETH
+
+
+def configure(coin: str):
+    """One process per coin: its own state folder, journal tab and emails."""
+    global COIN, STATE_DIR
+    COIN = coin.upper()
+    STATE_DIR = STATE_BASE / f"saty-crypto-{COIN.lower()}"
 PLAN = ["half", "mid"]                                     # 50%, 61.8%; runner at full
 NAMES = {"trigger": "trigger 23.6%", "half": "50%", "mid": "61.8%", "full": "1 ATR"}
 
@@ -137,7 +145,7 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
             ev.append({"kind": "EXIT", "side": pos["side"], "price": bar["open"],
                        "units": pos["left"], "pnl": round(pos["realized"], 2),
                        "text": f"new week {wk}: closed the rest at the open "
-                               f"{bar['open']:.5f} (new levels)"})
+                               f"{bar['open']:.6g} (new levels)"})
             s.setdefault("closed", []).append(_close(pos, bar, "WEEK RESET"))
             s["pos"] = None
         s.update(week=wk, armed={"LONG": True, "SHORT": True})
@@ -158,7 +166,7 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
             pos["sold_i"] += 1
             ev.append({"kind": "SOLD", "side": pos["side"], "price": at, "units": 1,
                        "pnl": round(p, 2),
-                       "text": f"sold 1/3 at {NAMES[lvl]} {at:.5f}"})
+                       "text": f"sold 1/3 at {NAMES[lvl]} {at:.6g}"})
         how = None
         if hit("full"):
             how, at = "+1 ATR target" if up else "-1 ATR target", L["full"][k]
@@ -169,7 +177,7 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
             pos["realized"] += p
             ev.append({"kind": "EXIT", "side": pos["side"], "price": at,
                        "units": pos["left"], "pnl": round(pos["realized"], 2),
-                       "text": f"{how}: sold the last {pos['left']}/3 at {at:.5f}"})
+                       "text": f"{how}: sold the last {pos['left']}/3 at {at:.6g}"})
             s.setdefault("closed", []).append(_close(pos, bar, how))
             s["pos"] = None
         return ev
@@ -191,11 +199,11 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
                     "at": bar["t"].isoformat(), "week": wk, "left": UNITS, "sold_i": 0,
                     "realized": -FEE * NOTIONAL}
         ev.append({"kind": "ENTRY", "side": side, "price": px, "units": UNITS, "pnl": "",
-                   "text": f"{side} 1x ${NOTIONAL:,.0f} at {px:.5f}: 1-hour close past the "
+                   "text": f"{side} 1x ${NOTIONAL:,.0f} at {px:.6g}: 1-hour close past the "
                            f"{'CALL' if side == 'LONG' else 'PUT'} trigger "
-                           f"{(tu if side == 'LONG' else td):.5f}, ribbon stacked 3 bars "
-                           f"(8 {rib['ema8']:.5f} / 21 {rib['ema21']:.5f} / 48 "
-                           f"{rib['ema48']:.5f}). Stop: a close through the 48 EMA."})
+                           f"{(tu if side == 'LONG' else td):.6g}, ribbon stacked 3 bars "
+                           f"(8 {rib['ema8']:.6g} / 21 {rib['ema21']:.6g} / 48 "
+                           f"{rib['ema48']:.6g}). Stop: a close through the 48 EMA."})
     return ev
 
 
@@ -206,11 +214,11 @@ def _close(pos: dict, bar: dict, how: str) -> dict:
 
 def _levels_text(lv: dict) -> str:
     L = lv["levels"]
-    return (f"{COIN} week {lv['week']} (Multiday): prev week close {lv['prev_close']:.5f}, "
-            f"weekly ATR {lv['atr']:.5f}. LONG trigger {L['trigger'][0]:.5f} | 50% "
-            f"{L['half'][0]:.5f} | 61.8% {L['mid'][0]:.5f} | +1 ATR {L['full'][0]:.5f}. "
-            f"SHORT trigger {L['trigger'][1]:.5f} | 50% {L['half'][1]:.5f} | 61.8% "
-            f"{L['mid'][1]:.5f} | -1 ATR {L['full'][1]:.5f}")
+    return (f"{COIN} week {lv['week']} (Multiday): prev week close {lv['prev_close']:.6g}, "
+            f"weekly ATR {lv['atr']:.6g}. LONG trigger {L['trigger'][0]:.6g} | 50% "
+            f"{L['half'][0]:.6g} | 61.8% {L['mid'][0]:.6g} | +1 ATR {L['full'][0]:.6g}. "
+            f"SHORT trigger {L['trigger'][1]:.6g} | 50% {L['half'][1]:.6g} | 61.8% "
+            f"{L['mid'][1]:.6g} | -1 ATR {L['full'][1]:.6g}")
 
 
 # ── one run ────────────────────────────────────────────────────────────────
@@ -257,9 +265,10 @@ def run(now: datetime | None = None, post=_post, journal=None, mail=None,
     import saty_crypto_live as scl
     if scl.armed(STATE_DIR):
         try:
-            hl = live or scl.HL(scl.load_config())
+            cfg = scl.load_config(COIN)
+            hl = live or scl.HL(cfg)
             live_lines = scl.reconcile(s, hourly[-1]["t"].isoformat(), COIN, hl,
-                                       STATE_DIR, scl.load_config(), log=log)
+                                       STATE_DIR, cfg, log=log)
         except Exception as e:                           # noqa: BLE001
             live_lines = [f"LIVE ERROR: {type(e).__name__}: {e}"]
             log(live_lines[0])
@@ -295,8 +304,8 @@ def _journal_bar(j, b, s, rib, lv):
           "stacked bull" if rib["bull"] else "stacked bear" if rib["bear"] else "mixed")
     j.row(tab(), _row(b["t"], "1h", b["close"], (pos or {}).get("side", ""),
                       (pos or {}).get("left", ""), "",
-                      f"H {b['high']:.5f} L {b['low']:.5f}; ribbon {st}"
-                      + (f", 48 EMA {rib['ema48']:.5f}" if rib else "")))
+                      f"H {b['high']:.6g} L {b['low']:.6g}; ribbon {st}"
+                      + (f", 48 EMA {rib['ema48']:.6g}" if rib else "")))
 
 
 def _journal_event(j, e):
@@ -334,6 +343,10 @@ def send_mail(s: dict, events: list[dict], live_lines: list[str] | None = None):
 
 
 def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--coin", default=COIN, choices=COINS)
+    configure(ap.parse_args().coin)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     j = None
     try:

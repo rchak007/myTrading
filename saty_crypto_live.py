@@ -54,19 +54,31 @@ def armed(state_dir: Path) -> bool:
     return (state_dir / "live-armed").exists()
 
 
-def load_config() -> dict:
+# One Hyperliquid account per coin (user 2026-12-31: "2 more addresses - one
+# ... BTC-USDC ... one ... ETH-USDC"). VIRTUAL keeps the first files' names.
+def config_path(coin: str = "VIRTUAL") -> Path:
+    return CONFIG if coin == "VIRTUAL" else CONFIG.with_name(f"saty_crypto_{coin.lower()}.json")
+
+
+def agent_file(coin: str = "VIRTUAL") -> Path:
+    return AGENT_FILE if coin == "VIRTUAL" else AGENT_FILE.with_name(f"hl_agent_{coin.lower()}.enc")
+
+
+def load_config(coin: str = "VIRTUAL") -> dict:
     try:
-        c = json.loads(CONFIG.read_text())
+        c = json.loads(config_path(coin).read_text())
     except (OSError, ValueError):
         c = {}
     c.setdefault("key_env", DEFAULT_KEY_ENV)
     c.setdefault("max_usd", DEFAULT_MAX_USD)
+    c["coin"] = coin
     return c
 
 
 def save_config(c: dict):
-    CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG.write_text(json.dumps(c, indent=1))
+    f = config_path(c.get("coin", "VIRTUAL"))
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({k: v for k, v in c.items() if k != "coin"}, indent=1))
 
 
 def short(addr: str) -> str:
@@ -99,25 +111,27 @@ def _fernet():
         return Fernet(f.read().strip())
 
 
-def new_agent(force: bool = False) -> str:
+def new_agent(force: bool = False, coin: str = "VIRTUAL") -> str:
     """Make a fresh API wallet key on Pi 1; return its PUBLIC address."""
     import eth_account
-    if AGENT_FILE.exists() and not force:
+    af = agent_file(coin)
+    if af.exists() and not force:
         raise RuntimeError("an API wallet key already exists (crypto_saty newkey force "
                            "replaces it; the old one stops working here)")
     acct = eth_account.Account.create()
     enc = _fernet().encrypt(acct.key.hex().encode()).decode()
-    AGENT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = AGENT_FILE.with_suffix(".tmp")
+    af.parent.mkdir(parents=True, exist_ok=True)
+    tmp = af.with_suffix(".tmp")
     tmp.write_text(enc + "\n")
     os.chmod(tmp, 0o600)
-    tmp.replace(AGENT_FILE)
+    tmp.replace(af)
     return acct.address
 
 
-def _api_key(key_env: str) -> str:
-    if AGENT_FILE.exists():
-        return _fernet().decrypt(AGENT_FILE.read_text().strip().encode()).decode().strip()
+def _api_key(key_env: str, coin: str = "VIRTUAL") -> str:
+    af = agent_file(coin)
+    if af.exists():
+        return _fernet().decrypt(af.read_text().strip().encode()).decode().strip()
     try:
         from dotenv import load_dotenv
         load_dotenv(HERE / ".env")
@@ -130,6 +144,38 @@ def _api_key(key_env: str) -> str:
     return _fernet().decrypt(enc.encode()).decode().strip()
 
 
+def find_key(address: str, registry: list[dict]) -> list[str]:
+    """Which encrypted key on Pi 1 belongs to `address`? Tries every
+    wallet_env in bot_registry.json plus HL_API_KEY_ENCRYPTED. Prints names
+    and matches only, never a key."""
+    import eth_account
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(HERE / ".env")
+    except ImportError:
+        pass
+    names: dict[str, list[str]] = {}
+    for r in registry:
+        if r.get("wallet_env"):
+            names.setdefault(r["wallet_env"], []).append(str(r.get("asset", "")).upper())
+    names.setdefault(DEFAULT_KEY_ENV, [])
+    f = _fernet()
+    hits, tried = [], 0
+    for env, assets in names.items():
+        enc = (os.getenv(env) or "").strip()
+        if not enc:
+            continue
+        try:
+            addr = eth_account.Account.from_key(f.decrypt(enc.encode()).decode().strip()).address
+        except Exception:                                # noqa: BLE001 (Solana keys etc.)
+            continue
+        tried += 1
+        if addr.lower() == address.lower():
+            hits.append(f"MATCH: .env {env} (bot_registry assets: {', '.join(assets) or 'none'})")
+    return hits or [f"no key on Pi 1 for {short(address)} ({tried} EVM keys checked). "
+                    "Use newkey for this account instead."]
+
+
 class HL:
     """Real client. Tests pass a fake with the same four methods."""
 
@@ -138,7 +184,7 @@ class HL:
             raise RuntimeError("no account set: crypto_saty account <address>")
         import eth_account
         Info, Exchange, constants = _sdk()
-        self.wallet = eth_account.Account.from_key(_api_key(cfg["key_env"]))
+        self.wallet = eth_account.Account.from_key(_api_key(cfg["key_env"], cfg.get("coin", "VIRTUAL")))
         self.account = cfg["account"]
         self.info = Info(constants.MAINNET_API_URL, skip_ws=True)
         self.ex = Exchange(self.wallet, constants.MAINNET_API_URL,
@@ -303,10 +349,10 @@ def flat(coin: str, hl, state_dir: Path) -> str:
 
 def check(coin: str, state_dir: Path) -> list[str]:
     """Everything needed for live, without placing an order."""
-    cfg = load_config()
-    out = [f"armed: {'YES' if armed(state_dir) else 'no'}",
+    cfg = load_config(coin)
+    out = [f"{coin} armed: {'YES' if armed(state_dir) else 'no'}",
            f"account: {short(cfg.get('account', ''))}  key: "
-           f"{'made on Pi 1 (newkey)' if AGENT_FILE.exists() else '.env ' + cfg['key_env']}  "
+           f"{'made on Pi 1 (newkey)' if agent_file(coin).exists() else '.env ' + cfg['key_env']}  "
            f"max per trade: ${float(cfg['max_usd']):,.0f}"]
     try:
         _sdk()

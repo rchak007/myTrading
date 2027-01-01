@@ -120,7 +120,9 @@ LOGS = {
     "satywr": STATE_DIR / "saty-3m-wr" / "bot.log",    # Wave Rider paper bot
     "satyprep": STATE_DIR / "saty-3m-prep" / "bot.log",  # 3m+Prep paper bot
     "satypre": STATE_DIR / "saty-pre" / "premarket.log",  # saty_premarket.py
-    "satycrypto": STATE_DIR / "saty-crypto-virtual" / "run.log",  # saty_crypto.py (paper)
+    "satycrypto": STATE_DIR / "saty-crypto-virtual" / "run.log",  # saty_crypto.py VIRTUAL
+    "satybtc": STATE_DIR / "saty-crypto-btc" / "run.log",          # saty_crypto.py BTC
+    "satyeth": STATE_DIR / "saty-crypto-eth" / "run.log",          # saty_crypto.py ETH
 }
 
 # Directories you may pass to ls. Same rule: key in, path out.
@@ -1232,13 +1234,25 @@ def saty_premarket_autostart(now=None) -> None:
         print(f"saty premarket autostart skipped: {type(e).__name__}: {e}")
 
 
-# ── Saty Multiday on Hyperliquid VIRTUAL: PAPER ONLY (saty_crypto.py) ──────
-# User 2026-12-31: "Ok let's do multi day with 1 hr chart". Runs once an hour,
-# 24/7, a few minutes after the hourly bar closes. No orders, no key.
+# ── Saty Multiday on Hyperliquid perps (saty_crypto.py + saty_crypto_live.py) ─
+# User 2026-12-31: "Ok let's do multi day with 1 hr chart" (VIRTUAL), then "2
+# more addresses - one ... BTC-USDC ... one ... ETH-USDC". One process per coin
+# per hour, 24/7, a few minutes after the 1-hour bar closes. Paper always;
+# real orders only for a coin whose live is armed (crypto_saty <COIN> live_on).
+CRYPTO_COINS = ("VIRTUAL", "BTC", "ETH")
 SATY_CRYPTO_DIR = STATE_DIR / "saty-crypto-virtual"
+CRYPTO_LOG_KEY = {"VIRTUAL": "satycrypto", "BTC": "satybtc", "ETH": "satyeth"}
 
 
-def _saty_crypto_launch(tag: str):
+def _crypto_dir(coin: str) -> Path:
+    return SATY_CRYPTO_DIR if coin == "VIRTUAL" else STATE_DIR / f"saty-crypto-{coin.lower()}"
+
+
+def _crypto_log(coin: str) -> Path:
+    return LOGS[CRYPTO_LOG_KEY[coin]]
+
+
+def _saty_crypto_launch(tag: str, coin: str = "VIRTUAL"):
     import shutil
     import subprocess as sp
     for tool in ("setsid", "timeout"):
@@ -1247,144 +1261,186 @@ def _saty_crypto_launch(tag: str):
     py, script = REPO / ".venv" / "bin" / "python", REPO / "saty_crypto.py"
     if not script.exists():
         return 1, "saty_crypto.py is not in the repo yet - git_pull first"
-    SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
-    fh = LOGS["satycrypto"].open("a", buffering=1)
+    _crypto_dir(coin).mkdir(parents=True, exist_ok=True)
+    fh = _crypto_log(coin).open("a", buffering=1)
     fh.write(f"\n--- {tag} ---\n")
-    sp.Popen(["setsid", "--fork", "timeout", "300", str(py), "-u", str(script)],
+    sp.Popen(["setsid", "--fork", "timeout", "300", str(py), "-u", str(script),
+              "--coin", coin],
              cwd=str(REPO), stdin=sp.DEVNULL, stdout=fh,
              stderr=sp.STDOUT, start_new_session=True)
-    return 0, "VIRTUAL Multiday paper run started. Log: tail_log satycrypto"
+    return 0, f"{coin} Multiday run started. Log: tail_log {CRYPTO_LOG_KEY[coin]}"
 
 
 def saty_crypto_autostart(now=None) -> None:
-    """Every hour from :03 (the 1-hour bar has closed), once per hour."""
-    try:
-        from datetime import datetime as _dt
-        now = now or _dt.now()
-        if now.minute < 3 or (SATY_CRYPTO_DIR / "disabled").exists():
-            return
-        if not (REPO / "saty_crypto.py").exists():
-            return
-        hour = now.strftime("%Y-%m-%d %H")
-        mark = SATY_CRYPTO_DIR / "last-hour"
+    """Every hour from :03 (the 1-hour bar has closed), once per hour per coin."""
+    from datetime import datetime as _dt
+    now = now or _dt.now()
+    if now.minute < 3 or not (REPO / "saty_crypto.py").exists():
+        return
+    hour = now.strftime("%Y-%m-%d %H")
+    for coin in CRYPTO_COINS:
         try:
-            if mark.read_text().strip() == hour:
-                return
-        except OSError:
-            pass
-        SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
-        mark.write_text(hour)
-        _saty_crypto_launch(f"auto {hour}")
-    except Exception as e:                               # noqa: BLE001
-        print(f"saty crypto autostart skipped: {type(e).__name__}: {e}")
+            d = _crypto_dir(coin)
+            if (d / "disabled").exists():
+                continue
+            mark = d / "last-hour"
+            try:
+                if mark.read_text().strip() == hour:
+                    continue
+            except OSError:
+                pass
+            d.mkdir(parents=True, exist_ok=True)
+            mark.write_text(hour)
+            _saty_crypto_launch(f"auto {hour}", coin)
+        except Exception as e:                           # noqa: BLE001
+            print(f"saty crypto {coin} autostart skipped: {type(e).__name__}: {e}")
+
+
+def _crypto_status(coin: str) -> list[str]:
+    import json as _json
+    d = _crypto_dir(coin)
+    out = [f"── {coin} Multiday ── hourly runs: "
+           f"{'OFF' if (d / 'disabled').exists() else 'on'}; LIVE: "
+           f"{'ARMED' if (d / 'live-armed').exists() else 'off'}"]
+    try:
+        st = _json.loads((d / "state.json").read_text())
+    except (OSError, ValueError):
+        st = {}
+    out.append(f"week {st.get('week', '-')}, last 1-hour bar {st.get('last_bar', '-')} (UTC)")
+    p = st.get("pos")
+    out.append(f"paper open: {p['side']} at {p['entry']} since {p['at'][:16]}, {p['left']}/3 left, "
+               f"realized ${p['realized']:.2f}" if p else "paper open: none")
+    done = st.get("closed", [])
+    out.append(f"closed paper trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}")
+    try:
+        lt = _json.loads((d / "live.json").read_text())
+    except (OSError, ValueError):
+        lt = {}
+    lo = lt.get("open")
+    out.append("live: " + (f"open {lo['side']} {lo['sz']}, {lo['sold']}/3 sold" if lo else
+                           "no live position")
+               + f"; live trades closed: {len(lt.get('closed', []))}")
+    for c in done[-3:]:
+        out.append(f"  {c['side']} {c['at'][:16]} -> {c['out'][:16]} {c['how']}: ${c['pnl']}")
+    return out
 
 
 def _crypto_saty(arg: str) -> tuple[int, str]:
     import json as _json
     import re as _re
-    toks = (arg or "status").split()
+    toks = (arg or "").split()
+    coin = "VIRTUAL"
+    if toks and toks[0].upper() in CRYPTO_COINS:
+        coin, toks = toks[0].upper(), toks[1:]
+    elif not toks:
+        out = []
+        for c in CRYPTO_COINS:
+            out += _crypto_status(c) + [""]
+        return 0, "\n".join(out).rstrip()
+    toks = toks or ["status"]
     if len(toks) == 1 and _re.fullmatch(r"0x[0-9a-fA-F]{40}", toks[0]):
         toks = ["account", toks[0]]          # a bare address = account <address>
     a = toks[0].lower()
+    d = _crypto_dir(coin)
+    name = f"crypto_saty {coin}"
+    if a == "find":
+        import saty_crypto_live as scl
+        if len(toks) != 2 or not _re.fullmatch(r"0x[0-9a-fA-F]{40}", toks[1]):
+            return 2, "crypto_saty find <0x... address>"
+        try:
+            rows = _json.loads((REPO / "bot_registry.json").read_text())
+        except (OSError, ValueError):
+            rows = []
+        try:
+            return 0, "\n".join(scl.find_key(toks[1], rows))
+        except Exception as e:                           # noqa: BLE001
+            return 1, f"find failed: {type(e).__name__}: {e}"
     if a in ("account", "max", "keyenv", "check", "live_on", "live_off", "flat", "newkey"):
         import saty_crypto_live as scl
-        cfg = scl.load_config()
+        cfg = scl.load_config(coin)
         if a == "account":
             if len(toks) != 2 or not _re.fullmatch(r"0x[0-9a-fA-F]{40}", toks[1]):
-                return 2, "crypto_saty account <0x... Hyperliquid master address>"
+                return 2, f"{name} account <0x... Hyperliquid master address>"
             cfg["account"] = toks[1]
             scl.save_config(cfg)
-            return 0, f"account set ({scl.short(toks[1])}). Next: crypto_saty check"
+            return 0, f"{coin} account set ({scl.short(toks[1])}). Next: {name} check"
         if a == "max":
             try:
                 cfg["max_usd"] = float(toks[1])
             except (IndexError, ValueError):
-                return 2, "crypto_saty max <dollars per trade>, e.g. crypto_saty max 600"
+                return 2, f"{name} max <dollars per trade>, e.g. {name} max 600"
             scl.save_config(cfg)
-            return 0, f"max per trade ${cfg['max_usd']:,.0f} (the trade is the smaller of this and 95% of the perps account value)"
-        if a == "keyenv" and len(toks) == 2 and toks[1].lower() == "bot":
-            # the VIRTUAL row of bot_registry.json (bots/bot.py on Base)
+            return 0, (f"{coin} max per trade ${cfg['max_usd']:,.0f} (the trade is the smaller "
+                       "of this and 95% of the trading balance)")
+        if a == "keyenv" and len(toks) in (2, 3) and toks[1].lower() == "bot":
+            # a row of bot_registry.json (bots/bot.py): its wallet_env
+            asset = (toks[2] if len(toks) == 3 else coin).upper()
             try:
                 rows = _json.loads((REPO / "bot_registry.json").read_text())
-                env = next(r["wallet_env"] for r in rows
-                           if str(r.get("asset", "")).upper() == "VIRTUAL")
-            except (OSError, ValueError, StopIteration, KeyError) as e:
-                return 1, f"no VIRTUAL row with a wallet_env in bot_registry.json ({type(e).__name__})"
+            except (OSError, ValueError) as e:
+                return 1, f"bot_registry.json unreadable ({type(e).__name__})"
+            env = next((r.get("wallet_env") for r in rows
+                        if str(r.get("asset", "")).upper() == asset), None)
+            if not env:
+                assets = sorted({str(r.get("asset", "")).upper() for r in rows})
+                return 1, (f"no {asset} row in bot_registry.json. Its assets: "
+                           f"{', '.join(assets)}. Use: {name} keyenv bot <ASSET>")
             cfg["key_env"] = env
             scl.save_config(cfg)
-            return 0, (f"key var {env} (the Base VIRTUAL bot's wallet key). "
-                       "Next: crypto_saty check")
+            return 0, (f"{coin} key var {env} (the {asset} bot's wallet key). "
+                       f"Next: {name} check")
         if a == "keyenv":
             if len(toks) != 2 or not _re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", toks[1]):
-                return 2, "crypto_saty keyenv <NAME of the .env var with the encrypted API key>"
+                return 2, f"{name} keyenv <NAME of the .env var with the encrypted key>, or keyenv bot [ASSET]"
             cfg["key_env"] = toks[1]
             scl.save_config(cfg)
-            return 0, f"key var {toks[1]}. Next: crypto_saty check"
+            return 0, f"{coin} key var {toks[1]}. Next: {name} check"
         if a == "check":
-            return 0, "\n".join(scl.check("VIRTUAL", SATY_CRYPTO_DIR))
+            return 0, "\n".join(scl.check(coin, d))
         if a == "newkey":
             try:
-                addr = scl.new_agent(force=len(toks) > 1 and toks[1].lower() == "force")
+                addr = scl.new_agent(force=len(toks) > 1 and toks[1].lower() == "force",
+                                     coin=coin)
             except Exception as e:                       # noqa: BLE001
                 return 1, f"newkey: {type(e).__name__}: {e}"
-            return 0, ("API wallet key made on Pi 1 (encrypted, never shown). Its PUBLIC "
-                       f"address:\n{addr}\n\nAt app.hyperliquid.xyz/API, connected with the "
-                       "account that holds the USDC: paste this address as the API wallet, "
-                       "name it (e.g. pi1-virtual), Authorize, sign. Then: crypto_saty check")
+            return 0, (f"{coin} API wallet key made on Pi 1 (encrypted, never shown). Its "
+                       f"PUBLIC address:\n{addr}\n\nAt app.hyperliquid.xyz/API, connected with "
+                       "the account that holds the USDC: paste this address as the API wallet, "
+                       f"name it (e.g. pi1-{coin.lower()}), Authorize, sign. Then: {name} check")
         if a == "live_on":
-            lines = scl.check("VIRTUAL", SATY_CRYPTO_DIR)
+            lines = scl.check(coin, d)
             bad = [x for x in lines if "NOT" in x or "MISSING" in x]
             if bad:
                 return 1, "NOT armed:\n" + "\n".join(lines)
-            SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
-            (SATY_CRYPTO_DIR / "live-armed").write_text("armed\n")
-            return 0, ("VIRTUAL LIVE ARMED: from the next hourly run, a NEW paper entry "
-                       "opens a real 1x position. Off: crypto_saty live_off\n" + "\n".join(lines))
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "live-armed").write_text("armed\n")
+            return 0, (f"{coin} LIVE ARMED: from the next hourly run, a NEW paper entry "
+                       f"opens a real 1x position. Off: {name} live_off\n" + "\n".join(lines))
         if a == "live_off":
-            (SATY_CRYPTO_DIR / "live-armed").unlink(missing_ok=True)
-            return 0, ("VIRTUAL live OFF: no new orders. An open live position is NOT closed "
-                       "by this - crypto_saty flat closes it.")
+            (d / "live-armed").unlink(missing_ok=True)
+            return 0, (f"{coin} live OFF: no new orders. An open live position is NOT closed "
+                       f"by this - {name} flat closes it.")
         if a == "flat":
             try:
-                return 0, scl.flat("VIRTUAL", scl.HL(cfg), SATY_CRYPTO_DIR)
+                return 0, scl.flat(coin, scl.HL(cfg), d)
             except Exception as e:                       # noqa: BLE001
                 return 1, f"flat failed: {type(e).__name__}: {e}"
     if a == "off":
-        SATY_CRYPTO_DIR.mkdir(parents=True, exist_ok=True)
-        (SATY_CRYPTO_DIR / "disabled").write_text("off\n")
-        return 0, "VIRTUAL Multiday paper bot OFF (no more hourly runs)."
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "disabled").write_text("off\n")
+        return 0, f"{coin} Multiday bot OFF (no more hourly runs)."
     if a == "on":
-        (SATY_CRYPTO_DIR / "disabled").unlink(missing_ok=True)
-        return 0, "VIRTUAL Multiday paper bot ON: it runs at the next hour (:03)."
+        (d / "disabled").unlink(missing_ok=True)
+        return 0, f"{coin} Multiday bot ON: it runs at the next hour (:03)."
     if a == "run":
-        return _saty_crypto_launch("manual")
+        return _saty_crypto_launch("manual", coin)
     if a != "status":
-        return 2, ("crypto_saty takes status (blank), run, off, on, check, newkey, live_on, live_off, "
-                   "flat, account <address>, max <dollars>, keyenv <NAME>")
-    out = [f"VIRTUAL Multiday PAPER bot - enabled: "
-           f"{'no' if (SATY_CRYPTO_DIR / 'disabled').exists() else 'yes'}"]
+        return 2, ("crypto_saty [VIRTUAL|BTC|ETH] then: blank (status), run, off, on, check, "
+                   "newkey, live_on, live_off, flat, account <address>, max <dollars>, "
+                   "keyenv <NAME> | keyenv bot [ASSET]")
+    out = _crypto_status(coin)
     try:
-        st = _json.loads((SATY_CRYPTO_DIR / "state.json").read_text())
-    except (OSError, ValueError):
-        st = {}
-    out.append(f"week {st.get('week', '-')}, last 1-hour bar {st.get('last_bar', '-')} (UTC)")
-    p = st.get("pos")
-    out.append(f"open: {p['side']} at {p['entry']} since {p['at']}, {p['left']}/3 left, "
-               f"realized ${p['realized']:.2f}" if p else "open: none")
-    done = st.get("closed", [])
-    out.append(f"closed paper trades: {len(done)}, P&L ${sum(c['pnl'] for c in done):,.2f}")
-    try:
-        lt = _json.loads((SATY_CRYPTO_DIR / "live.json").read_text())
-    except (OSError, ValueError):
-        lt = {}
-    lo = lt.get("open")
-    out.append(f"LIVE: {'ARMED' if (SATY_CRYPTO_DIR / 'live-armed').exists() else 'off'}; "
-               + (f"open {lo['side']} {lo['sz']}, {lo['sold']}/3 sold" if lo else "no live position")
-               + f"; live trades closed: {len(lt.get('closed', []))}")
-    for c in done[-5:]:
-        out.append(f"  {c['side']} {c['at'][:16]} -> {c['out'][:16]} {c['how']}: ${c['pnl']}")
-    try:
-        out += ["", "log:"] + LOGS["satycrypto"].read_text().splitlines()[-6:]
+        out += ["", "log:"] + _crypto_log(coin).read_text().splitlines()[-6:]
     except OSError:
         pass
     return 0, "\n".join(out)
@@ -2169,7 +2225,7 @@ VERB_DOCS = [
     ("svc_log", "—", "svc_log", "Last 80 journal lines for the bot service. Can time out if the box is busy."),
     ("ls", "repo | jobs | bots", "ls  jobs", "Directory listing for one of the three repos."),
     ("locks", "—", "locks", "What is holding each flock, and for how long. A stale lock makes every later run exit SILENTLY — `flock -n` is quiet by design."),
-    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
+    ("tail_log", "stocks | crypto | 45 | ops | engine | prices | saty | saty3 | satytw | satywr | satyprep | satypre | satycrypto | satybtc | satyeth", "tail_log  engine", "Tail a job log. Use this to watch run_signals progress."),
     ("pip_upgrade", "package name", "pip_upgrade  yfinance", "Upgrade one allowlisted library in the venv (yfinance, curl_cffi, requests, pandas, gspread, hyperliquid-python-sdk). Shows the version before and after."),
 
     ("token_status", "—", "token_status", "Schwab token state and days remaining."),
@@ -2189,7 +2245,7 @@ VERB_DOCS = [
     ("saty_live_off", "—", "saty_live_off", "Stop live SPY option entries on the 3-min bot. Contracts already held are still sold by the bot's exits while it runs."),
     ("saty_live_flat", "—", "saty_live_flat", "Tell the 3-min bot you sold today's live SPY option yourself, so it won't try to sell it. It closes the live trade on its next tick (P&L shows 'not known'). Use only after you've really sold it. The bot also checks the real position before every sell, so this just makes it tidy."),
     ("saty_live_status", "—", "saty_live_status","Is live SPY option trading armed, and the last 3 days' live trades (contract, fill, held, P&L, working order, any HALT)."),
-    ("crypto_saty", "blank (status), run, off, on, check, newkey, live_on, live_off, flat, account <address>, max <dollars>, keyenv <NAME>", "crypto_saty  check", "VIRTUAL Multiday bot on Hyperliquid (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. Runs itself every hour 24/7 (:03); paper P&L on $1,000. blank = status; run = one run now; off / on = stop / resume the hourly runs. LIVE (saty_crypto_live.py, OFF unless armed): account <address> = the Hyperliquid account holding the USDC (stored on Pi 1 only); newkey = make a NEW API wallet key ON Pi 1 (encrypted, never shown) and print only its public address, to authorize at app.hyperliquid.xyz/API (an API wallet can trade, not withdraw; newkey force replaces it); keyenv <NAME> = use a .env var with an encrypted key instead (default HL_API_KEY_ENCRYPTED); keyenv bot = use the Base VIRTUAL bot's own wallet key (its wallet_env in bot_registry.json) - then the account must be that wallet's address; max <dollars> = cap per trade (default 600); check = SDK, key, API wallet approval, perps balance - no order; live_on = arm (only if check passes): a NEW paper entry opens a real 1x isolated position sized 95% of the perps account value, thirds and exits follow the paper bot; live_off = no new orders (keeps an open position); flat = close the live position now. Log: tail_log satycrypto. Journal: CRYPTO VIRTUAL tab in SATY-BOT-JOURNAL."),
+    ("crypto_saty", "[VIRTUAL|BTC|ETH] then blank (status), run, off, on, check, newkey, live_on, live_off, flat, account <address>, max <dollars>, keyenv <NAME> or keyenv bot [ASSET], find <address>", "crypto_saty  BTC check", "Saty Multiday bots on Hyperliquid perps, one per coin (VIRTUAL, BTC, ETH), each with its OWN Hyperliquid account (saty_crypto.py): weekly ATR levels, 1-hour bars, 1x long for the CALL side, 1x short for the PUT side; 1/3 sold at 50%, 1/3 at 61.8%, runner to 1 ATR, stop = a 1-hour close through the 48 EMA. All run themselves every hour 24/7 (:03); paper P&L on $1,000 each. Put the coin first (no coin = VIRTUAL); a completely blank argument = the status of all three. run = one run now; off / on = stop / resume the hourly runs. LIVE (saty_crypto_live.py, OFF unless armed, per coin): account <address> (or the bare address) = the Hyperliquid account holding that coin's USDC (stored on Pi 1 only); keyenv bot [ASSET] = sign with that bots/bot.py row's own wallet key (wallet_env in bot_registry.json; ASSET defaults to the coin) - the account must be that wallet; keyenv <NAME> = a .env var with an encrypted key; newkey = make a trade-only API wallet key ON Pi 1 and print only its public address to authorize at app.hyperliquid.xyz/API (newkey force replaces it); max <dollars> = cap per trade (default 600); find <address> = which .env wallet key on Pi 1 belongs to that address (names only, never a key); check = SDK, key, approval, balances - no order; live_on = arm (only if check passes): a NEW paper entry opens a real 1x isolated position sized 95% of the trading balance (perps value, or the free USDC on a unified account); live_off = no new orders (keeps an open position); flat = close the live position now. Logs: tail_log satycrypto | satybtc | satyeth. Journal: CRYPTO <COIN> tabs in SATY-BOT-JOURNAL."),
     ("run_crypto_sheets", "—", "run_crypto_sheets", "Rewrite the CRYPTO and SATY-Crypto tabs now. The hourly crypto job already does this every hour, 24/7, weekends included; use this for right now (e.g. after git_pull). No Schwab needed. Returns as soon as it LAUNCHES; watch with tail_log crypto."),
     ("reserves", "—", "reserves", "The whole reserve table: what is fenced, deployed and available per ticker."),
     ("orders_columns", "— or 'apply'", "orders_columns  apply",
