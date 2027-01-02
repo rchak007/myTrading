@@ -15,7 +15,10 @@ bot's signal position (reconcile), never the other way round:
       size = perps account value x 95%, capped at max_usd (config)
   signal sold a third                         -> reduce-only close of a third
   signal flat (stop / target / new week)      -> reduce-only close of the rest
-  signal entered on an OLDER bar (missed run) -> no entry (never chase)
+  signal entered on an OLDER bar, live flat   -> no entry (never chase) ...
+      ... until the newest bar closes past that side's trigger AGAIN (after
+      a close back inside the box): then live joins with the thirds left
+      (saty_crypto.recross)
   a live position this bot did not open       -> left alone, reported
 Orders are IOC (immediate-or-cancel) limits 5% through the mid, which is what
 the SDK's market_open / market_close send.
@@ -353,17 +356,26 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
                     break
                 op["sold"] += 1
 
-        # a fresh signal entry on the newest bar -> open
-        if pos and not op and pos["at"] == newest_bar:
+        # a fresh signal entry on the newest bar -> open; or the signal already
+        # holds a side and the newest bar crossed the trigger again -> join it
+        fresh = bool(pos) and pos["at"] == newest_bar
+        rejoin = bool(pos) and not fresh and newest_bar is not None \
+            and paper.get("recross") == newest_bar
+        if pos and not op and (fresh or rejoin):
+            left = 3 if fresh else max(1, int(pos.get("left", 3)))
             if hl.position(coin) != 0:
                 out.append("LIVE: not entering, Hyperliquid still shows a position")
             else:
                 value = hl.account_value()
                 usd = min(value * USE, float(cfg.get("max_usd", DEFAULT_MAX_USD)))
-                px = pos["entry"]
+                px = pos["entry"] if fresh else float(paper.get("last_close") or pos["entry"])
                 dec = hl.sz_decimals(coin)
                 sz = _floor(usd / px, dec)
-                unit = _floor(sz / 3, dec)
+                unit = _floor(sz / left, dec)
+                if rejoin:
+                    out.append(f"LIVE: the bot's {pos['side']} signal (from {pos['at'][:16]} UTC) "
+                               f"crossed its trigger again this hour - live joins it now "
+                               f"({left}/3 left)")
                 if usd < 30 or unit <= 0:
                     out.append(f"LIVE: account value ${value:,.2f} is too small to trade "
                                "(is the USDC in the Perps balance?)")
@@ -375,11 +387,14 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
                     if ok:
                         fz, fpx = _fill(resp)
                         lt["open"] = op = {"side": pos["side"], "at": pos["at"], "sz": fz or sz,
-                                           "unit": unit, "sold": 0, "entry_px": fpx or px,
+                                           "unit": unit, "sold": 3 - left, "entry_px": fpx or px,
                                            "opened": newest_bar}
+                        if rejoin:
+                            lt["open"]["joined"] = newest_bar
         elif pos and not op and pos["at"] != newest_bar and not lt.get("skipped") == pos["at"]:
             out.append(f"LIVE: the bot's {pos['side']} signal came on an older bar "
-                       f"({pos['at'][:16]} UTC); live does not chase it - it waits for the next one")
+                       f"({pos['at'][:16]} UTC); live does not chase it - it joins the next "
+                       f"time price crosses the trigger again, or the next new entry")
             lt["skipped"] = pos["at"]
         save_live(state_dir, lt)
     except Exception as e:                               # noqa: BLE001

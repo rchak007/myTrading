@@ -78,7 +78,8 @@ and opens no new entries until the position is gone. It never fights a manual tr
 | `ZEC live_on` | arm it. This is refused unless `check` shows no NOT or MISSING line |
 | `ZEC max 300` | optional: cap each trade in dollars (the default is 600) |
 
-Once armed, **only a NEW paper entry** opens a real trade. An older paper entry is never chased.
+Once armed, a **new** signal entry opens a real trade. If the signal already holds a side (it started before
+you armed), live joins it the next time price crosses that side's trigger again, with the thirds still left.
 The first live trade can be hours or days away.
 
 ## 7. Watch it

@@ -129,6 +129,25 @@ def _pnl(pos: dict, px: float, units: int) -> float:
     return gross - FEE * px * q
 
 
+def recross(s: dict, hourly: list[dict]) -> str | None:
+    """The newest bar's time if the signal ALREADY holds a side (entered on an
+    earlier bar) and this bar closed past that side's trigger again after the
+    bar before closed back inside the box. Live uses it to join a signal it
+    wasn't in (for example one that started before live was armed)."""
+    pos, L = s.get("pos"), s.get("lv") or {}
+    if not pos or len(hourly) < 2 or "trigger_dn" not in L:
+        return None
+    t = hourly[-1]["t"].isoformat()
+    if pos.get("at") == t:
+        return None                                      # a fresh entry, not a re-cross
+    prev, now = hourly[-2]["close"], hourly[-1]["close"]
+    if pos["side"] == "SHORT" and prev >= L["trigger_dn"] > now:
+        return t
+    if pos["side"] == "LONG" and prev <= L["trigger_up"] < now:
+        return t
+    return None
+
+
 # ── the rules ──────────────────────────────────────────────────────────────
 def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
     """One CLOSED 1-hour bar. `closes` ends with this bar's close. Mutates s;
@@ -268,6 +287,7 @@ def run(now: datetime | None = None, post=_post, journal=None, mail=None,
             s["lv"] = {"trigger_up": L["trigger"][0], "trigger_dn": L["trigger"][1],
                        "full_up": L["full"][0], "full_dn": L["full"][1],
                        "prev_close": lv["prev_close"], "atr": lv["atr"]}
+        s["recross"] = recross(s, hourly)
     save_state(s)
     live_lines: list[str] = []
     import saty_crypto_live as scl

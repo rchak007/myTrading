@@ -47,7 +47,9 @@ Setup steps: [SATY-CRYPTO-SETUP.md](SATY-CRYPTO-SETUP.md). How the Saty bots tra
 ## How live trading follows the bot's signal
 Each hour, after the paper bot processes the new bar, `reconcile()` makes the account match paper:
 1. If paper has a **new entry on the newest bar** and the account is flat, it opens the same side.
-   The size is split into 3 units. An older entry is never chased.
+   The size is split into 3 units. An older entry is never chased, but if the signal already holds a side and the
+   newest hour closes past that side's trigger again (after closing back inside the box), live joins it then,
+   split into the thirds still left.
 2. When paper sells a third (at 50%, then at 61.8%), it sells one unit reduce-only.
 3. When paper exits (at ±1 ATR, a close through the 48 EMA, or the new week), it closes the rest.
 4. If the position disappears (you closed it in the app), the bot forgets it.

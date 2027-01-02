@@ -202,6 +202,32 @@ def test_live_never_chases_an_old_entry(tmp_path):
     assert hl.calls == [] and "does not chase" in lines[0]
 
 
+def test_recross_marks_a_new_trigger_cross_while_the_signal_holds():
+    from datetime import datetime, UTC
+    t = lambda h: datetime(2027, 1, 1, h, tzinfo=UTC)
+    s = {"pos": {"side": "SHORT", "at": "2026-12-31T16:00:00+00:00"},
+         "lv": {"trigger_dn": 0.2864, "trigger_up": 0.3398}}
+    bars = [{"t": t(17), "close": 0.2873}, {"t": t(18), "close": 0.2849}]
+    assert c.recross(s, bars) == t(18).isoformat()
+    assert c.recross(s, [{"t": t(17), "close": 0.2840}, bars[1]]) is None   # already below
+    assert c.recross({**s, "pos": None}, bars) is None
+    fresh = {**s, "pos": {"side": "SHORT", "at": t(18).isoformat()}}
+    assert c.recross(fresh, bars) is None                                    # that is an entry
+
+
+def test_live_joins_a_held_signal_on_a_recross(tmp_path):
+    hl = FakeHL(value=500)
+    bar = "2027-01-01T18:00:00+00:00"
+    p = _paper(left=2)
+    p.update(recross=bar, last_close=0.25)
+    lines = scl.reconcile(p, bar, "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls == [("open", False, 1900.0)] and "joins" in lines[0]
+    op = scl.load_live(tmp_path)["open"]
+    assert op["unit"] == 950.0 and op["sold"] == 1 and op["at"] == p["pos"]["at"]
+    scl.reconcile(_paper(left=1), "2027-01-01T19:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls[-1] == ("close", 950.0)
+
+
 def test_live_leaves_a_foreign_position_alone(tmp_path):
     hl = FakeHL()
     hl.pos = 100.0

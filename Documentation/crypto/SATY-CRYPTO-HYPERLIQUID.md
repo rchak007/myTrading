@@ -22,7 +22,8 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 - **The bot's signal** (what `saty_crypto.py` computes each hour) decides the trades. For a coin that
   isn't armed, it is only tracked, on $1,000 a trade. Fees are counted (0.045% per side); **funding is not**.
 - **Live:** after each run, the Hyperliquid account is made to match the paper position.
-  - A NEW entry on the newest bar opens a position. An older entry is never chased.
+  - A NEW entry on the newest bar opens a position. An older entry is never chased, but live JOINS a held signal
+    when the newest bar closes past its trigger again after a close back inside the box (`recross`).
   - Each third is a reduce-only sale; the exit is a reduce-only close.
   - Size: 95% of the **Perps** account value (on a unified account, the free USDC), capped at `max_usd` (default $600).
   - A position the bot didn't open is left alone.
@@ -50,6 +51,12 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2027-01-01 PT**: **Live now joins a signal it missed.** VIRTUAL's signal went SHORT on 12-31 at 8 AM PT, before
+  live was armed (2 PM), so live stayed flat. Price then closed back above the PUT trigger (0.2864) and crossed below
+  again at 10 AM PT today. The user: it should have taken this. New rule: when the signal already holds a side and the
+  newest hour closes past that side's trigger again (after a close back inside the box), live opens that side,
+  split into the thirds still left, and follows the signal from there. On these prices it would have joined on
+  12-31 at 3 PM PT. The 48 EMA stop still applies.
 - **2026-12-31 PT**: Both trade sheets are set up and syncing. **The SATY-0DTE-TRADES LIVE tab now comes from Schwab's own
   fills** (`trade_history.csv` on Pi 1), so manual trades count too. Who = bot, MANUAL or "bot + by hand". There is
   one row per round trip, and an exercised option includes its stock result (the shares at the strike, then the later sale).
