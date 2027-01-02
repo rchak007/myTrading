@@ -51,7 +51,7 @@ Each hour, after the paper bot processes the new bar, `reconcile()` makes the ac
    newest hour closes past that side's trigger again (after closing back inside the box), live joins it then,
    split into the parts still left.
 2. When the signal sells a part (¼ at 50%, ¼ at 61.8%, ¼ at ±1 ATR), it sells one part reduce-only.
-3. The last ¼ is the runner. When the signal exits (a 1-hour close through the 48 EMA, or the new week),
+3. The last ¼ is the runner. When the signal exits (a 1-hour close through the 48 EMA; a new week doesn't close it),
    it closes the rest.
 4. If the position disappears (you closed it in the app), the bot forgets it.
 5. **A position the bot didn't open** (a manual one): the bot leaves it alone and opens no new entries while it's there, unless you run

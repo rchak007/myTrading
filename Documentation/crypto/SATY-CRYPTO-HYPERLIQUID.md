@@ -16,8 +16,8 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
   opens a **long**; the PUT side opens a **short**. After an exit, it re-arms only once price closes back inside the box.
 - **Exits (QUARTERS since 2027-01-01):** ¼ at 50%, ¼ at 61.8%, ¼ at ±1 ATR, and the last ¼ is a
   **runner** with no target. The only stop is a 1-hour close through the 48 EMA, which moves with the EMA
-  every hour and sells everything still open. A trade opened before the change keeps its thirds. **A new week** closes whatever is still open
-  at the first bar (our choice).
+  every hour and sells everything still open. A trade opened before the change keeps its thirds. **A new week does not close a trade**
+  (since 2027-01-01): the trade keeps the levels of the week it started in and runs until the 48 EMA stop.
 - **Runs:** every hour, 24/7, at :03 past the hour, from the ops poller on Pi 1. A missed hour is
   caught up the next hour.
 - **The bot's signal** (what `saty_crypto.py` computes each hour) decides the trades. For a coin that
@@ -52,6 +52,9 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2027-01-01 PT**: **No more new-week close** (the user: "let it close only when it breaks the 48 EMA"). An open
+  trade carries into the next week, keeps its own week's 50% / 61.8% / ±1 ATR levels for the sells left, and only
+  the 48 EMA close ends it. Trades saved before this pick up their levels on the next run of their own week.
 - **2027-01-01 PT**: **Quarters and a runner** (the user's rule): sell ¼ at 50%, ¼ at 61.8%, ¼ at ±1 ATR, and let
   the last ¼ run with the 48 EMA close as its only stop (and the new-week close). Before this, the last third was
   sold at ±1 ATR. A position already open keeps its 3 parts (`units` missing = 3); new ones have `units: 4`.
@@ -116,5 +119,4 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 - **The HYPE spot bot may be broken since 2026-11-08.** The repo's `hyperliquid.py` (the dashboard) has the
   SDK's name, so `bots/bot.py` probably can't import the SDK. Not fixed; waiting on the user's OK.
 - Funding isn't in the P&L yet.
-- Not yet decided: carry over a position into the new week, instead of closing it?
 - Hyperliquid's terms restrict US persons (raised 2026-12-30; the user's decision).

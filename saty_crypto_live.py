@@ -14,7 +14,7 @@ bot's signal position (reconcile), never the other way round:
   signal ENTERED on the newest bar, live flat -> open 1x isolated, same side,
       size = perps account value x 95%, capped at max_usd (config)
   signal sold a part (1/4; 1/3 for older)    -> reduce-only close of one part
-  signal flat (stop / target / new week)      -> reduce-only close of the rest
+  signal flat (the 48 EMA stop)              -> reduce-only close of the rest
   signal entered on an OLDER bar, live flat   -> no entry (never chase) ...
       ... until the newest bar closes past that side's trigger AGAIN (after
       a close back inside the box): then live joins with the parts left

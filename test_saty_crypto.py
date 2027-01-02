@@ -88,13 +88,16 @@ def test_short_mirror():
     assert ev[0]["pnl"] > 0
 
 
-def test_new_week_closes_the_rest_and_resets_levels():
+def test_new_week_keeps_the_trade_on_its_own_levels():
     s, closes, _ = enter_long()
-    lv2 = dict(LV, week="2027-W01")
-    ev = c.on_bar(s, bar(200, 1.01, open_=1.04), closes + [1.01], lv2)
-    assert ev[0]["kind"] == "EXIT" and "new week" in ev[0]["text"]
-    assert ev[1]["kind"] == "LEVELS"
-    assert s["week"] == "2027-W01" and s["armed"] == {"LONG": True, "SHORT": True}
+    far = {k: (v[0] + 1, v[1] - 1) if isinstance(v, tuple) else v for k, v in LV["levels"].items()}
+    lv2 = dict(LV, week="2027-W01", levels=far)          # next week's levels are far away
+    ev = c.on_bar(s, bar(200, 1.06, high=1.065), closes + [1.06], lv2)
+    assert s["pos"] is not None and s["week"] == "2027-W01"
+    assert not any(e["kind"] == "EXIT" for e in ev) and "carries" in ev[1]["text"]
+    assert [e["kind"] for e in ev].count("SOLD") == 2    # sold at the entry week's 50% / 61.8%
+    ev = c.on_bar(s, bar(201, 0.97, low=0.97), closes + [1.06, 0.97], lv2)
+    assert ev[-1]["kind"] == "EXIT" and "48 EMA" in ev[-1]["text"]
 
 
 def test_rearm_after_close_back_inside_box():

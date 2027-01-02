@@ -27,8 +27,9 @@ clock and the one-for-one mapping are OUR FRAMING):
            a 1-hour close through the 48 EMA (it moves with the EMA every
            hour and sells everything still open). Positions opened before
            this change keep their 3 parts (pos["units"] missing = 3).
-           A new week = new levels: anything open is closed at the new
-           week's first bar (our choice; Multiday holds are 1-2 days).
+           A new week brings new levels but does NOT close an open trade
+           (user 2027-01-01): it keeps the levels of the week it started
+           in (pos["levels"]) and runs until the 48 EMA stop.
   Costs    taker fee FEE per side. Funding is NOT counted (logged as a gap).
 
 Run once an hour by the ops poller (remote_ops.saty_crypto_autostart); each
@@ -126,6 +127,11 @@ def save_state(s: dict):
     tmp.replace(STATE_DIR / "state.json")
 
 
+def _trade_levels(L: dict) -> dict:
+    """The levels a trade sells at, kept with the trade so it can carry into a new week."""
+    return {k: list(L[k]) for k in PLAN}
+
+
 def parts(pos: dict) -> int:
     """How many parts this position was split into (3 before 2027-01-01, then 4)."""
     return int(pos.get("units", 3))
@@ -164,22 +170,18 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
     L = lv["levels"]
     wk = lv["week"]
     px = bar["close"]
+    pos = s.get("pos")
+    if pos and "levels" not in pos and pos.get("week") == s.get("week") == wk:
+        pos["levels"] = _trade_levels(L)                 # a trade saved before 2027-01-01
     if s.get("week") != wk:
-        pos = s.get("pos")
-        if pos:
-            p = _pnl(pos, bar["open"], pos["left"])
-            pos["realized"] += p
-            ev.append({"kind": "EXIT", "side": pos["side"], "price": bar["open"],
-                       "units": pos["left"], "pnl": round(pos["realized"], 2),
-                       "text": f"new week {wk}: closed the rest at the open "
-                               f"{bar['open']:.6g} (new levels)"})
-            s.setdefault("closed", []).append(_close(pos, bar, "WEEK RESET"))
-            s["pos"] = None
         s.update(week=wk, armed={"LONG": True, "SHORT": True})
         ev.append({"kind": "LEVELS", "text": _levels_text(lv)})
+        if pos:
+            ev.append({"kind": "LEVELS", "text": f"the open {pos['side']} carries into {wk}: it "
+                       f"keeps the levels of the week it started in and runs to the 48 EMA stop"})
     rib = sl.ribbon(closes)
-    pos = s.get("pos")
     if pos:
+        L = pos.get("levels") or L                       # the trade's own week's levels
         up = pos["side"] == "LONG"
         k = 0 if up else 1
         reach = bar["high"] if up else bar["low"]
@@ -223,7 +225,7 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
         s.setdefault("armed", {})[side] = False
         s["pos"] = {"side": side, "entry": px, "qty": NOTIONAL / px,
                     "at": bar["t"].isoformat(), "week": wk, "units": UNITS, "left": UNITS, "sold_i": 0,
-                    "realized": -FEE * NOTIONAL}
+                    "realized": -FEE * NOTIONAL, "levels": _trade_levels(L)}
         ev.append({"kind": "ENTRY", "side": side, "price": px, "units": UNITS, "pnl": "",
                    "text": f"{side} 1x ${NOTIONAL:,.0f} at {px:.6g}: 1-hour close past the "
                            f"{'CALL' if side == 'LONG' else 'PUT'} trigger "
@@ -499,7 +501,7 @@ def render_digest(views: list[dict], now: datetime) -> tuple[str, str, str]:
             + not_live +
             "<p style=\"font-family:Arial;font-size:11px;color:#5f6368\">P&amp;L is from the real "
             "fills, fees in, funding not counted. Each trade: 1/4 sold at 50%, 1/4 at 61.8%, 1/4 at "
-            "±1 ATR; the last 1/4 runs until a 1-hour close through the 48 EMA (or the new week). Every trade is "
+            "±1 ATR; the last 1/4 runs until a 1-hour close through the 48 EMA (it carries into a new week). Every trade is "
             "also in SATY-CRYPTO-TRADES.</p></div>")
     text = [f"SATY crypto LIVE - week {wk}", ""]
     for v in live:
