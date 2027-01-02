@@ -39,7 +39,7 @@ Setup steps: [SATY-CRYPTO-SETUP.md](SATY-CRYPTO-SETUP.md). How the Saty bots tra
 - **Orders:** `hyperliquid-python-sdk` **0.24.1 or later** (install on Pi 1 with `pip_upgrade hyperliquid-python-sdk`).
   - `update_leverage(1, coin, is_cross=False)`: 1x isolated, set before each entry.
   - `market_open(coin, is_buy, size, slippage=0.05)`: an IOC (immediate-or-cancel) order priced 5% through the mid.
-  - `market_close(coin, size)`: reduce-only IOC, used for each third and for the exit.
+  - `market_close(coin, size)`: reduce-only IOC, used for each part (¼) and for the exit.
 - **Name clash:** the repo has its own `hyperliquid.py` (the dashboard), which hides the SDK package.
   `saty_crypto_live._sdk()` works around it by taking the repo folder off `sys.path` while importing.
   `bots/bot.py` has no such workaround, which is why the HYPE spot bot may be broken. It's not fixed yet, pending the user's OK.
@@ -49,9 +49,10 @@ Each hour, after the paper bot processes the new bar, `reconcile()` makes the ac
 1. If paper has a **new entry on the newest bar** and the account is flat, it opens the same side.
    The size is split into 3 units. An older entry is never chased, but if the signal already holds a side and the
    newest hour closes past that side's trigger again (after closing back inside the box), live joins it then,
-   split into the thirds still left.
-2. When paper sells a third (at 50%, then at 61.8%), it sells one unit reduce-only.
-3. When paper exits (at ±1 ATR, a close through the 48 EMA, or the new week), it closes the rest.
+   split into the parts still left.
+2. When the signal sells a part (¼ at 50%, ¼ at 61.8%, ¼ at ±1 ATR), it sells one part reduce-only.
+3. The last ¼ is the runner. When the signal exits (a 1-hour close through the 48 EMA, or the new week),
+   it closes the rest.
 4. If the position disappears (you closed it in the app), the bot forgets it.
 5. **A position the bot didn't open** (a manual one): the bot leaves it alone and opens no new entries while it's there, unless you run
    `crypto_saty <COIN> adopt`, which records it as the bot's position (no order) when paper holds the same side.

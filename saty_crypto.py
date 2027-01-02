@@ -22,8 +22,11 @@ clock and the one-for-one mapping are OUR FRAMING):
            mirror) and not already at 61.8%. LONG for the CALL side, SHORT
            for the PUT side, 1x, $NOTIONAL paper.
            Re-arms after a close back inside the trigger box.
-  Exits    THIRDS, like the SPX bots: 1/3 at 50%, 1/3 at 61.8%, the runner
-           at +/-1 ATR. The only stop: a 1-hour close through the 48 EMA.
+  Exits    QUARTERS (user 2027-01-01): 1/4 at 50%, 1/4 at 61.8%, 1/4 at
+           +/-1 ATR; the last 1/4 is a RUNNER with no target. The only stop:
+           a 1-hour close through the 48 EMA (it moves with the EMA every
+           hour and sells everything still open). Positions opened before
+           this change keep their 3 parts (pos["units"] missing = 3).
            A new week = new levels: anything open is closed at the new
            week's first bar (our choice; Multiday holds are 1-2 days).
   Costs    taker fee FEE per side. Funding is NOT counted (logged as a gap).
@@ -56,7 +59,7 @@ HL_INFO = "https://api.hyperliquid.xyz/info"
 STATE_BASE = Path(os.getenv("MYTRADING_STATE_DIR",
                             Path.home() / ".local" / "state" / "myTrading"))
 STATE_DIR = STATE_BASE / f"saty-crypto-{COIN.lower()}"
-UNITS = 3                                                  # thirds
+UNITS = 4                                                  # quarters (was thirds until 2027-01-01)
 COINS = ("VIRTUAL", "BTC", "ETH", "ZEC")                   # user 2026-12-31: + BTC, ETH, ZEC
 
 
@@ -65,7 +68,7 @@ def configure(coin: str):
     global COIN, STATE_DIR
     COIN = coin.upper()
     STATE_DIR = STATE_BASE / f"saty-crypto-{COIN.lower()}"
-PLAN = ["half", "mid"]                                     # 50%, 61.8%; runner at full
+PLAN = ["half", "mid", "full"]                             # 50%, 61.8%, 1 ATR; the last part runs
 NAMES = {"trigger": "trigger 23.6%", "half": "50%", "mid": "61.8%", "full": "1 ATR"}
 
 
@@ -123,8 +126,13 @@ def save_state(s: dict):
     tmp.replace(STATE_DIR / "state.json")
 
 
+def parts(pos: dict) -> int:
+    """How many parts this position was split into (3 before 2027-01-01, then 4)."""
+    return int(pos.get("units", 3))
+
+
 def _pnl(pos: dict, px: float, units: int) -> float:
-    q = pos["qty"] / UNITS * units
+    q = pos["qty"] / parts(pos) * units
     gross = (px - pos["entry"]) * q if pos["side"] == "LONG" else (pos["entry"] - px) * q
     return gross - FEE * px * q
 
@@ -185,18 +193,17 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
             pos["sold_i"] += 1
             ev.append({"kind": "SOLD", "side": pos["side"], "price": at, "units": 1,
                        "pnl": round(p, 2),
-                       "text": f"sold 1/3 at {NAMES[lvl]} {at:.6g}"})
+                       "text": f"sold 1/{parts(pos)} at {NAMES[lvl]} {at:.6g}"
+                               + (" - the rest is the runner (48 EMA stop)" if pos["left"] == 1 else "")})
         how = None
-        if hit("full"):
-            how, at = "+1 ATR target" if up else "-1 ATR target", L["full"][k]
-        elif rib and ((up and px < rib["ema48"]) or (not up and px > rib["ema48"])):
+        if rib and ((up and px < rib["ema48"]) or (not up and px > rib["ema48"])):
             how, at = "1-hour close through the 48 EMA", px
         if how:
             p = _pnl(pos, at, pos["left"])
             pos["realized"] += p
             ev.append({"kind": "EXIT", "side": pos["side"], "price": at,
                        "units": pos["left"], "pnl": round(pos["realized"], 2),
-                       "text": f"{how}: sold the last {pos['left']}/3 at {at:.6g}"})
+                       "text": f"{how}: sold the last {pos['left']}/{parts(pos)} at {at:.6g}"})
             s.setdefault("closed", []).append(_close(pos, bar, how))
             s["pos"] = None
         return ev
@@ -215,7 +222,7 @@ def on_bar(s: dict, bar: dict, closes: list[float], lv: dict) -> list[dict]:
     if side and s.get("armed", {}).get(side, True):
         s.setdefault("armed", {})[side] = False
         s["pos"] = {"side": side, "entry": px, "qty": NOTIONAL / px,
-                    "at": bar["t"].isoformat(), "week": wk, "left": UNITS, "sold_i": 0,
+                    "at": bar["t"].isoformat(), "week": wk, "units": UNITS, "left": UNITS, "sold_i": 0,
                     "realized": -FEE * NOTIONAL}
         ev.append({"kind": "ENTRY", "side": side, "price": px, "units": UNITS, "pnl": "",
                    "text": f"{side} 1x ${NOTIONAL:,.0f} at {px:.6g}: 1-hour close past the "
@@ -427,11 +434,11 @@ def render_digest(views: list[dict], now: datetime) -> tuple[str, str, str]:
     def pos_txt(v):
         lo = v["live_open"]
         if lo:
-            return f"<b>{lo['side']}</b> {lo['sz']} ({3 - lo['sold']}/3 left)"
+            return f"<b>{lo['side']}</b> {lo['sz']} ({lo.get('units', 3) - lo['sold']}/{lo.get('units', 3)} left)"
         return "flat"
     def sig_txt(v):
         p = v["signal"]
-        return (f"{p['side']} from {_fmt(p['entry'])}, {p['left']}/3 left" if p else "flat")
+        return (f"{p['side']} from {_fmt(p['entry'])}, {p['left']}/{parts(p)} left" if p else "flat")
     def lv_txt(v):
         L = v["lv"]
         if not L:
@@ -491,8 +498,8 @@ def render_digest(views: list[dict], now: datetime) -> tuple[str, str, str]:
                        "<p style=\"font-family:Arial;font-size:13px\">No trades since the last email.</p>")
             + not_live +
             "<p style=\"font-family:Arial;font-size:11px;color:#5f6368\">P&amp;L is from the real "
-            "fills, fees in, funding not counted. Each trade: 1/3 sold at 50%, 1/3 at 61.8%, the "
-            "rest at ±1 ATR, a 1-hour close through the 48 EMA, or the new week. Every trade is "
+            "fills, fees in, funding not counted. Each trade: 1/4 sold at 50%, 1/4 at 61.8%, 1/4 at "
+            "±1 ATR; the last 1/4 runs until a 1-hour close through the 48 EMA (or the new week). Every trade is "
             "also in SATY-CRYPTO-TRADES.</p></div>")
     text = [f"SATY crypto LIVE - week {wk}", ""]
     for v in live:

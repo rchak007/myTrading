@@ -64,13 +64,13 @@ Argument: `ZEC check`. What a good result looks like:
 
 ## 5. A position you opened by hand: close it, or adopt it
 The bot manages **only positions it opened itself**. If it finds another position on that coin,
-it leaves that position alone: it sells no thirds, places no 48 EMA (Exponential Moving Average) stop,
+it leaves that position alone: it sells no parts, places no 48 EMA (Exponential Moving Average) stop,
 and opens no new entries until the position is gone. It never fights a manual trade.
 - Close it yourself in the app, **or**
 - Argument `ZEC flat`, which closes it with a reduce-only order.
 - **Or hand it to the bot:** the argument `ZEC adopt`. This places no order. It works only if the paper bot
   holds the SAME side this week (`crypto_saty ZEC` shows the paper position); otherwise it refuses and explains why.
-  After that, the bot sells the thirds paper still has left and closes the rest on the paper exit, but only while armed.
+  After that, the bot sells the parts the signal still has left and closes the rest on the paper exit, but only while armed.
 
 ## 6. Arm the bot
 | Argument | What it does |
@@ -79,7 +79,7 @@ and opens no new entries until the position is gone. It never fights a manual tr
 | `ZEC max 300` | optional: cap each trade in dollars (the default is 600) |
 
 Once armed, a **new** signal entry opens a real trade. If the signal already holds a side (it started before
-you armed), live joins it the next time price crosses that side's trigger again, with the thirds still left.
+you armed), live joins it the next time price crosses that side's trigger again, with the parts still left.
 The first live trade can be hours or days away.
 
 ## 7. Watch it

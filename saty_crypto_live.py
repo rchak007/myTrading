@@ -13,11 +13,11 @@ WHAT IT DOES - after each hourly run it makes the live account match the
 bot's signal position (reconcile), never the other way round:
   signal ENTERED on the newest bar, live flat -> open 1x isolated, same side,
       size = perps account value x 95%, capped at max_usd (config)
-  signal sold a third                         -> reduce-only close of a third
+  signal sold a part (1/4; 1/3 for older)    -> reduce-only close of one part
   signal flat (stop / target / new week)      -> reduce-only close of the rest
   signal entered on an OLDER bar, live flat   -> no entry (never chase) ...
       ... until the newest bar closes past that side's trigger AGAIN (after
-      a close back inside the box): then live joins with the thirds left
+      a close back inside the box): then live joins with the parts left
       (saty_crypto.recross)
   a live position this bot did not open       -> left alone, reported
 Orders are IOC (immediate-or-cancel) limits 5% through the mid, which is what
@@ -342,13 +342,14 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
                 out.append("LIVE: the close did NOT fill - it is retried next hour; "
                            "crypto_saty flat closes it now")
 
-        # the signal sold thirds -> sell the same thirds
+        # the signal sold parts -> sell the same parts
         if op and pos and pos["at"] == op["at"]:
-            want_sold = 3 - pos["left"]
+            n = int(pos.get("units", 3))
+            want_sold = n - pos["left"]
             while op["sold"] < want_sold:
                 resp = hl.close(coin, op["unit"])
                 ok, txt = _filled(resp)
-                out.append(f"LIVE SOLD 1/3 of the {op['side']}: {txt}")
+                out.append(f"LIVE SOLD 1/{n} of the {op['side']}: {txt}")
                 if ok:
                     _note_exit(op, resp, op["unit"])
                 if not ok:
@@ -362,7 +363,8 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
         rejoin = bool(pos) and not fresh and newest_bar is not None \
             and paper.get("recross") == newest_bar
         if pos and not op and (fresh or rejoin):
-            left = 3 if fresh else max(1, int(pos.get("left", 3)))
+            n = int(pos.get("units", 3))
+            left = n if fresh else max(1, int(pos.get("left", n)))
             if hl.position(coin) != 0:
                 out.append("LIVE: not entering, Hyperliquid still shows a position")
             else:
@@ -375,7 +377,7 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
                 if rejoin:
                     out.append(f"LIVE: the bot's {pos['side']} signal (from {pos['at'][:16]} UTC) "
                                f"crossed its trigger again this hour - live joins it now "
-                               f"({left}/3 left)")
+                               f"({left}/{n} left)")
                 if usd < 30 or unit <= 0:
                     out.append(f"LIVE: account value ${value:,.2f} is too small to trade "
                                "(is the USDC in the Perps balance?)")
@@ -387,7 +389,7 @@ def reconcile(paper: dict, newest_bar: str | None, coin: str, hl, state_dir: Pat
                     if ok:
                         fz, fpx = _fill(resp)
                         lt["open"] = op = {"side": pos["side"], "at": pos["at"], "sz": fz or sz,
-                                           "unit": unit, "sold": 3 - left, "entry_px": fpx or px,
+                                           "unit": unit, "units": n, "sold": n - left, "entry_px": fpx or px,
                                            "opened": newest_bar}
                         if rejoin:
                             lt["open"]["joined"] = newest_bar
@@ -427,7 +429,7 @@ def adopt(coin: str, hl, state_dir: Path, paper: dict) -> tuple[bool, str]:
     """Hand a position opened by hand to the bot (the verb crypto_saty adopt).
     Places NO order. Only allowed when the bot's signal holds the SAME side, so
     the bot manages it from there exactly as if it had opened it: it sells the
-    thirds the signal still has left, and closes on the signal's exit."""
+    parts the signal still has left, and closes on the signal's exit."""
     lt = load_live(state_dir)
     live = hl.position(coin)
     if lt.get("open"):
@@ -443,7 +445,8 @@ def adopt(coin: str, hl, state_dir: Path, paper: dict) -> tuple[bool, str]:
     if pos["side"] != side:
         return False, (f"NOT adopted: your position is {side} but the bot's signal is "
                        f"{pos['side']}. Close it by hand or with crypto_saty {coin} flat")
-    left = max(1, int(pos.get("left", 3)))
+    n = int(pos.get("units", 3))
+    left = max(1, int(pos.get("left", n)))
     size = abs(live)
     unit = _floor(size / left, hl.sz_decimals(coin))
     if unit <= 0:
@@ -454,12 +457,12 @@ def adopt(coin: str, hl, state_dir: Path, paper: dict) -> tuple[bool, str]:
     except Exception:                                    # noqa: BLE001
         pass
     lt["open"] = {"side": side, "at": pos["at"], "sz": size, "unit": unit,
-                  "sold": 3 - left, "adopted": now_iso(), "opened": now_iso(),
+                  "units": n, "sold": n - left, "adopted": now_iso(), "opened": now_iso(),
                   "entry_px": epx}
     save_live(state_dir, lt)
     return True, (f"ADOPTED your {coin} {side} of {size}: the bot now manages it with its "
-                  f"{side} signal (from {pos['at'][:16]} UTC at {pos['entry']:.6g}, {left}/3 left). "
-                  f"It sells {unit} per remaining third and closes the rest on the signal's exit. "
+                  f"{side} signal (from {pos['at'][:16]} UTC at {pos['entry']:.6g}, {left}/{n} left). "
+                  f"It sells {unit} per remaining part and closes the rest on the signal's exit. "
                   f"No order placed now. This happens only while armed (crypto_saty {coin} live_on)")
 
 

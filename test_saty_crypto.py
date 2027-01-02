@@ -33,7 +33,7 @@ def enter_long():
 def test_long_entry_on_trigger_close_with_stacked_ribbon():
     s, _, ev = enter_long()
     assert [e["kind"] for e in ev] == ["ENTRY"]
-    assert s["pos"]["side"] == "LONG" and s["pos"]["left"] == 3
+    assert s["pos"]["side"] == "LONG" and s["pos"]["left"] == 4 and s["pos"]["units"] == 4
     assert not s["armed"]["LONG"]                        # one entry until re-armed
 
 
@@ -44,18 +44,31 @@ def test_no_entry_inside_the_box_or_past_618():
     assert s.get("pos") is None
 
 
-def test_thirds_50_then_618_then_runner_at_1_atr():
+def test_quarters_50_618_1atr_then_the_runner_rides_to_the_48_ema():
     s, closes, _ = enter_long()
     e = s["pos"]["entry"]
     ev = c.on_bar(s, bar(81, 1.06, high=1.065), closes + [1.06], LV)
     assert [x["kind"] for x in ev] == ["SOLD", "SOLD"]
-    assert s["pos"]["left"] == 1
+    assert s["pos"]["left"] == 2
     ev = c.on_bar(s, bar(82, 1.09, high=1.10), closes + [1.06, 1.09], LV)
-    assert ev[-1]["kind"] == "EXIT" and s["pos"] is None
-    q = c.NOTIONAL / e / 3
-    want = ((1.05 - e) + (1.0618 - e) + (1.10 - e)) * q
+    assert [x["kind"] for x in ev] == ["SOLD"] and "runner" in ev[0]["text"]
+    assert s["pos"]["left"] == 1                         # no exit at +1 ATR any more
+    ev = c.on_bar(s, bar(83, 1.15, high=1.16), closes + [1.06, 1.09, 1.15], LV)
+    assert ev == [] and s["pos"]["left"] == 1            # the runner keeps running
+    ev = c.on_bar(s, bar(84, 0.97, low=0.97), closes + [1.06, 1.09, 1.15, 0.97], LV)
+    assert ev[-1]["kind"] == "EXIT" and "48 EMA" in ev[-1]["text"] and s["pos"] is None
+    q = c.NOTIONAL / e / 4
+    want = ((1.05 - e) + (1.0618 - e) + (1.10 - e) + (0.97 - e)) * q
     got = s["closed"][-1]["pnl"]
     assert abs(got - want) < 2.0, (got, want)            # fees only
+
+
+def test_a_position_from_before_the_change_keeps_its_thirds():
+    s, closes, _ = enter_long()
+    s["pos"].pop("units"); s["pos"]["left"] = 3          # as saved by the old code
+    ev = c.on_bar(s, bar(81, 1.09, high=1.10), closes + [1.09], LV)
+    assert [x["kind"] for x in ev] == ["SOLD", "SOLD"] and s["pos"]["left"] == 1
+    assert "1/3" in ev[0]["text"]
 
 
 def test_48_ema_close_is_the_stop():
@@ -535,3 +548,14 @@ def test_trades_newest_on_top():
     import saty_trades as stx
     rows = [["2026-12-23", "a"], ["2026-12-28", "b"], ["2026-12-28", "c"], ["2026-12-31", "d"]]
     assert [r[1] for r in stx.newest_first(rows)] == ["d", "c", "b", "a"]
+
+
+def test_live_sells_quarters_and_keeps_the_runner(tmp_path):
+    hl = FakeHL(value=500)
+    at = "2026-12-31T16:00:00+00:00"
+    p = lambda left: {"pos": {"side": "SHORT", "entry": 0.25, "at": at, "left": left, "units": 4}}
+    scl.reconcile(p(4), at, "VIRTUAL", hl, tmp_path, {})
+    assert scl.load_live(tmp_path)["open"]["unit"] == 475.0     # 1900 / 4
+    for k, left in enumerate((3, 2, 1)):
+        scl.reconcile(p(left), f"2026-12-31T{17 + k}:00:00+00:00", "VIRTUAL", hl, tmp_path, {})
+    assert hl.calls[1:] == [("close", 475.0)] * 3 and hl.pos == -475.0   # runner still open

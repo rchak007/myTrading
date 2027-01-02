@@ -14,8 +14,9 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 - **Entry:** a 1-hour close past the trigger (23.6%), with the Pivot Ribbon
   stacked that way for 3 bars and price not already at 61.8%. The CALL side
   opens a **long**; the PUT side opens a **short**. After an exit, it re-arms only once price closes back inside the box.
-- **Exits (THIRDS, the same as the SPX bots):** ⅓ at 50%, ⅓ at 61.8%, and the runner at ±1 ATR.
-  The only stop is a 1-hour close through the 48 EMA. **A new week** closes whatever is still open
+- **Exits (QUARTERS since 2027-01-01):** ¼ at 50%, ¼ at 61.8%, ¼ at ±1 ATR, and the last ¼ is a
+  **runner** with no target. The only stop is a 1-hour close through the 48 EMA, which moves with the EMA
+  every hour and sells everything still open. A trade opened before the change keeps its thirds. **A new week** closes whatever is still open
   at the first bar (our choice).
 - **Runs:** every hour, 24/7, at :03 past the hour, from the ops poller on Pi 1. A missed hour is
   caught up the next hour.
@@ -24,7 +25,7 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 - **Live:** after each run, the Hyperliquid account is made to match the paper position.
   - A NEW entry on the newest bar opens a position. An older entry is never chased, but live JOINS a held signal
     when the newest bar closes past its trigger again after a close back inside the box (`recross`).
-  - Each third is a reduce-only sale; the exit is a reduce-only close.
+  - Each part (¼) is a reduce-only sale; the exit is a reduce-only close.
   - Size: 95% of the **Perps** account value (on a unified account, the free USDC), capped at `max_usd` (default $600).
   - A position the bot didn't open is left alone.
 
@@ -51,11 +52,15 @@ The newest entries go at the top of the log. Code: `saty_crypto.py` (rules and p
 | `run`, `off`, `on` | one run now, or stop / resume the hourly runs |
 
 ## Log
+- **2027-01-01 PT**: **Quarters and a runner** (the user's rule): sell ¼ at 50%, ¼ at 61.8%, ¼ at ±1 ATR, and let
+  the last ¼ run with the 48 EMA close as its only stop (and the new-week close). Before this, the last third was
+  sold at ±1 ATR. A position already open keeps its 3 parts (`units` missing = 3); new ones have `units: 4`.
+  The CALL/PUT trigger entry is unchanged.
 - **2027-01-01 PT**: **Live now joins a signal it missed.** VIRTUAL's signal went SHORT on 12-31 at 8 AM PT, before
   live was armed (2 PM), so live stayed flat. Price then closed back above the PUT trigger (0.2864) and crossed below
   again at 10 AM PT today. The user: it should have taken this. New rule: when the signal already holds a side and the
   newest hour closes past that side's trigger again (after a close back inside the box), live opens that side,
-  split into the thirds still left, and follows the signal from there. On these prices it would have joined on
+  split into the parts still left, and follows the signal from there. On these prices it would have joined on
   12-31 at 3 PM PT. The 48 EMA stop still applies.
 - **2026-12-31 PT**: Both trade sheets are set up and syncing. **The SATY-0DTE-TRADES LIVE tab now comes from Schwab's own
   fills** (`trade_history.csv` on Pi 1), so manual trades count too. Who = bot, MANUAL or "bot + by hand". There is
